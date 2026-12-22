@@ -7,6 +7,10 @@
 namespace caelosph {
 
 // All evolving physical quantities are double precision in G=1 simulation units.
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324) // structure padded due to alignas(16) GpuMatFlags
+#endif
 struct CpuSphParticle {
     Vec3 position{}, velocity{}, acceleration{};
     double mass{}, h{}, density{}, internal_energy{}, pressure{}, temperature{};
@@ -14,6 +18,9 @@ struct CpuSphParticle {
     unsigned neighbors{};
     GpuMatFlags metadata{};
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 struct CpuSphOptions {
     unsigned threads{};              // zero: hardware_concurrency
