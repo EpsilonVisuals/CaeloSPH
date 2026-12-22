@@ -153,8 +153,11 @@ void main() {
     float density = phys.z;
     float shell   = phys.w;
 
-    // Reconstruct smooth 3D surface normal from bilateral-filtered depth via edge-aware finite differences
+    // Reconstruct the normal without crossing body boundaries or invalid depth.
+    // At a silhouette, one-sided samples are essential: using an arbitrary
+    // camera-axis tangent when a sample jumps can create bright vertical bands.
     vec3 P = reconstruct_rel_pos(px, dims, z);
+    vec3 V = normalize(-P);
     ivec2 px_r = min(px + ivec2(1, 0), dims - 1);
     ivec2 px_l = max(px - ivec2(1, 0), ivec2(0));
     ivec2 px_d = min(px + ivec2(0, 1), dims - 1);
@@ -165,40 +168,145 @@ void main() {
     float zd = texelFetch(u_depth_smooth, px_d, 0).r;
     float zu = texelFetch(u_depth_smooth, px_u, 0).r;
 
-    bool ok_r = (zr > 0.0) && (((texelFetch(u_meta, px_r, 0).r >> 8u) & 0xFFu) == body_id);
-    bool ok_l = (zl > 0.0) && (((texelFetch(u_meta, px_l, 0).r >> 8u) & 0xFFu) == body_id);
-    bool ok_d = (zd > 0.0) && (((texelFetch(u_meta, px_d, 0).r >> 8u) & 0xFFu) == body_id);
-    bool ok_u = (zu > 0.0) && (((texelFetch(u_meta, px_u, 0).r >> 8u) & 0xFFu) == body_id);
+    // A view-space pixel grows with distance. The cap rejects jumps between
+    // disconnected front/back surfaces, without rejecting ordinary limb slopes.
+    float footprint = 2.0 * z * pc.cam_pos_tan.w / float(dims.y);
+    float max_jump = max(0.035, min(0.25, footprint * 24.0));
+    bool ok_r = (px_r != px) && zr > 0.0 && abs(zr - z) < max_jump &&
+                (((texelFetch(u_meta, px_r, 0).r >> 8u) & 0xFFu) == body_id);
+    bool ok_l = (px_l != px) && zl > 0.0 && abs(zl - z) < max_jump &&
+                (((texelFetch(u_meta, px_l, 0).r >> 8u) & 0xFFu) == body_id);
+    bool ok_d = (px_d != px) && zd > 0.0 && abs(zd - z) < max_jump &&
+                (((texelFetch(u_meta, px_d, 0).r >> 8u) & 0xFFu) == body_id);
+    bool ok_u = (px_u != px) && zu > 0.0 && abs(zu - z) < max_jump &&
+                (((texelFetch(u_meta, px_u, 0).r >> 8u) & 0xFFu) == body_id);
 
-    vec3 dpdx;
-    if (ok_r && ok_l && abs(zr - z) < 0.25 && abs(zl - z) < 0.25) {
+    vec3 dpdx = vec3(0.0);
+    if (ok_r && ok_l) {
         dpdx = (reconstruct_rel_pos(px_r, dims, zr) - reconstruct_rel_pos(px_l, dims, zl)) * 0.5;
-    } else if (ok_r && abs(zr - z) < 0.25) {
+    } else if (ok_r) {
         dpdx = reconstruct_rel_pos(px_r, dims, zr) - P;
-    } else if (ok_l && abs(zl - z) < 0.25) {
+    } else if (ok_l) {
         dpdx = P - reconstruct_rel_pos(px_l, dims, zl);
-    } else {
-        dpdx = pc.cam_right_asp.xyz;
     }
 
-    vec3 dpdy;
-    if (ok_d && ok_u && abs(zd - z) < 0.25 && abs(zu - z) < 0.25) {
+    vec3 dpdy = vec3(0.0);
+    if (ok_d && ok_u) {
         dpdy = (reconstruct_rel_pos(px_d, dims, zd) - reconstruct_rel_pos(px_u, dims, zu)) * 0.5;
-    } else if (ok_d && abs(zd - z) < 0.25) {
+    } else if (ok_d) {
         dpdy = reconstruct_rel_pos(px_d, dims, zd) - P;
-    } else if (ok_u && abs(zu - z) < 0.25) {
+    } else if (ok_u) {
         dpdy = P - reconstruct_rel_pos(px_u, dims, zu);
-    } else {
-        dpdy = -pc.cam_up_exp.xyz;
     }
 
-    // Vulkan screen Y points down -> cross(dpdy, dpdx) points toward viewer
-    vec3 N_geom = normalize(cross(dpdy, dpdx) + vec3(1e-7));
-    vec3 V = normalize(-P);
+    vec3 normal_raw = cross(dpdy, dpdx);
+    bool normal_valid = dot(normal_raw, normal_raw) > 1e-20;
+    vec3 N_geom = normal_valid ? normalize(normal_raw) : init_dir;
     if (dot(N_geom, V) < 0.0) N_geom = -N_geom;
 
-    // Gentle blend with advected spherical normal only at extreme grazing silhouettes for stability
-    vec3 N = normalize(mix(N_geom, init_dir, 0.12));
+    // Screen-space silhouette coverage. The bilateral depth pass preserves
+    // the original binary particle mask, so filtering depth alone cannot AA
+    // the outline. Use a small tent filter only on exposed silhouettes; do not
+    // bleed another body's color across a contact boundary, or delete debris.
+    float coverage = 1.0;
+    if (min(min(zr, zl), min(zd, zu)) <= 0.0) {
+        float mr = float(zr > 0.0);
+        float ml = float(zl > 0.0);
+        float md = float(zd > 0.0);
+        float mu = float(zu > 0.0);
+        float mtl = float(texelFetch(u_depth_smooth, ivec2(px_l.x, px_u.y), 0).r > 0.0);
+        float mtr = float(texelFetch(u_depth_smooth, ivec2(px_r.x, px_u.y), 0).r > 0.0);
+        float mbl = float(texelFetch(u_depth_smooth, ivec2(px_l.x, px_d.y), 0).r > 0.0);
+        float mbr = float(texelFetch(u_depth_smooth, ivec2(px_r.x, px_d.y), 0).r > 0.0);
+        coverage = (4.0 + 2.0 * (mr + ml + md + mu) + mtl + mtr + mbl + mbr) / 16.0;
+
+    }
+
+    // At the exposed contour the separable depth filter can leave
+    // column/row-wise derivatives. Fit a weighted local depth plane in 2D
+    // instead of differentiating a single pair of pixels. The regression is
+    // centered on the weighted mean so one-sided samples do not bias the fit
+    // toward zero depth. Reconstruct a world-space tangent at the actual pixel.
+    const int fit_radius = 10;
+    ivec2 l = max(px - ivec2(fit_radius, 0), ivec2(0));
+    ivec2 r = min(px + ivec2(fit_radius, 0), dims - 1);
+    ivec2 u = max(px - ivec2(0, fit_radius), ivec2(0));
+    ivec2 d = min(px + ivec2(0, fit_radius), dims - 1);
+    float ml = float(texelFetch(u_depth_smooth, l, 0).r > 0.0);
+    float mr = float(texelFetch(u_depth_smooth, r, 0).r > 0.0);
+    float mu = float(texelFetch(u_depth_smooth, u, 0).r > 0.0);
+    float md = float(texelFetch(u_depth_smooth, d, 0).r > 0.0);
+    if (ml + mr + mu + md < 4.0 || !normal_valid) {
+        float wsum = 0.0;
+        vec2 first = vec2(0.0);
+        vec3 second = vec3(0.0); // xx, xy, yy
+        float zsum = 0.0;
+        vec2 xzsum = vec2(0.0);
+        vec2 outward = vec2(0.0);
+        float support = 0.0;
+        float total = 0.0;
+        for (int j = -5; j <= 5; ++j) {
+            for (int i = -5; i <= 5; ++i) {
+                ivec2 q = clamp(px + ivec2(i, j) * 2, ivec2(0), dims - 1);
+                vec2 off = vec2(q - px);
+                float w = float((6 - abs(i)) * (6 - abs(j)));
+                float zq = texelFetch(u_depth_smooth, q, 0).r;
+                total += w;
+                if (zq <= 0.0) continue;
+                support += w;
+                outward -= vec2(i, j) * w;
+                uint bq = (texelFetch(u_meta, q, 0).r >> 8u) & 0xFFu;
+                if (bq != body_id) continue;
+                float dz = zq - z;
+                float limit = max(0.05, footprint * 100.0);
+                if (abs(dz) > limit) continue;
+                w *= exp(-2.0 * dz * dz / (limit * limit));
+                wsum += w;
+                first += off * w;
+                second += vec3(off.x * off.x, off.x * off.y, off.y * off.y) * w;
+                zsum += dz * w;
+                xzsum += off * dz * w;
+            }
+        }
+        support /= total;
+        outward /= total;
+        if (wsum > 1e-4) {
+            vec2 mean = first / wsum;
+            vec3 cov = second / wsum - vec3(mean.x * mean.x, mean.x * mean.y, mean.y * mean.y);
+            vec2 rhs = xzsum / wsum - mean * (zsum / wsum);
+            float det = cov.x * cov.z - cov.y * cov.y;
+            if (det > 1e-3) {
+                vec2 slope = vec2(cov.z * rhs.x - cov.y * rhs.y,
+                                  cov.x * rhs.y - cov.y * rhs.x) / det;
+                vec3 ray = P / z;
+                vec3 tx = pc.cam_right_asp.xyz * footprint + ray * slope.x;
+                vec3 ty = -pc.cam_up_exp.xyz * footprint + ray * slope.y;
+                vec3 fit_n = cross(ty, tx);
+                if (dot(fit_n, fit_n) > 1e-20) {
+                    fit_n = normalize(fit_n);
+                    if (dot(fit_n, V) < 0.0) fit_n = -fit_n;
+                    float weight = normal_valid ? smoothstep(0.0, 0.17, 1.0 - support) : 1.0;
+                    vec3 fitted = mix(N_geom, fit_n, weight);
+                    if (dot(fitted, fitted) > 1e-10) N_geom = normalize(fitted);
+                }
+            }
+        }
+        // The exact outermost contour approaches a viewing-ray tangent.
+        // The broad coverage gradient supplies its azimuth when depths become
+        // underconstrained, but the regression dominates inside the silhouette.
+        vec3 limb = pc.cam_right_asp.xyz * outward.x - pc.cam_up_exp.xyz * outward.y;
+        limb -= V * dot(limb, V);
+        if (dot(limb, limb) > 1e-8) {
+            vec3 N_limb = normalize(limb);
+            float strength = smoothstep(0.12, 0.42, length(outward));
+            float amount = strength * 0.60 * smoothstep(0.15, 0.40, 1.0 - support);
+            vec3 blended = mix(N_geom, N_limb, amount);
+            if (dot(blended, blended) > 1e-10) N_geom = normalize(blended);
+        }
+    }
+
+    vec3 normal_mix = mix(N_geom, init_dir, 0.12);
+    vec3 N = dot(normal_mix, normal_mix) > 1e-10 ? normalize(normal_mix) : N_geom;
 
     uint mode = uint(pc.flags_mode.x + 0.5);
     vec3 albedo = vec3(0.5);
@@ -253,5 +361,5 @@ void main() {
     vec3 hdr = (lit + emission) * pc.cam_up_exp.w;
     // Filmic AgX-inspired shoulder roll-off + linear -> sRGB display encoding
     vec3 mapped = hdr / (vec3(1.0) + hdr * 0.30);
-    out_color = vec4(linear_to_srgb(mapped), 1.0);
+    out_color = vec4(linear_to_srgb(mapped), coverage);
 }
