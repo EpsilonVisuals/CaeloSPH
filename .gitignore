@@ -12,4 +12,5 @@ captures/
 snapshots/
 __pycache__/
 *.pyc
-/tools
+tools/prepare_starmap.py
+tools/prepare_planet_textures.py
