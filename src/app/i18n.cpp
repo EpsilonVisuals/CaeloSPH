@@ -46,6 +46,7 @@ const char* tr(Key key) {
     case Key::PresetTheiaTillotson: return zh ? "忒伊亚成月 (Ruiz-Bonilla 2021)" : "Theia Tillotson (Ruiz-Bonilla 2021)";
     case Key::PresetAccretionDisk:  return zh ? "黑洞吸积盘" : "Black Hole Accretion Disk";
     case Key::PresetGalaxyMerger:   return zh ? "双螺旋星系并合" : "Spiral Galaxy Merger";
+    case Key::PresetBetaLyrae:      return zh ? "渐台二双星洛希瓣 (Beta Lyrae)" : "Beta Lyrae (Roche Lobe)";
     case Key::PresetEmptySandbox:   return zh ? "空沙盒场景" : "Empty Sandbox";
 
     case Key::Run:                 return zh ? " 运行 " : "  Run  ";
@@ -85,6 +86,13 @@ const char* tr(Key key) {
     case Key::BodyMoonSub:         return zh ? "0.27 R_e | 硅酸盐卫星" : "0.27 R_e | Silicate";
     case Key::BodyJovian:          return zh ? "气态巨行星" : "Jovian Giant";
     case Key::BodyJovianSub:       return zh ? "2.5 R_e | 理想气体包层" : "2.5 R_e | Gas Envelope";
+    case Key::CatalogExoticLabel:  return zh ? "奇异沙盒天体" : "Exotic Sandbox";
+    case Key::BodyGoldNugget:      return zh ? "黄金行星块" : "Gold Nugget";
+    case Key::BodyGoldNuggetSub:   return zh ? "0.65 R_e | 纯金 Tillotson" : "0.65 R_e | Pure Au EOS";
+    case Key::BodyDonutPlanet:     return zh ? "甜甜圈行星" : "Donut Planet";
+    case Key::BodyDonutPlanetSub:  return zh ? "2.0 R_e | 离心平衡环面" : "2.0 R_e | Spinning Torus";
+    case Key::BodyCubeEarth:       return zh ? "立方体地球" : "Cube Earth";
+    case Key::BodyCubeEarthSub:    return zh ? "1.0 R_e | 立方自引力坍缩" : "1.0 R_e | Gravity Collapse";
 
     case Key::BodiesTitle:         return zh ? "天体与物理求解器" : "Bodies & Solver";
     case Key::SecStructure:        return zh ? "结构与运动学" : "Structure & Kinematics";
@@ -97,6 +105,7 @@ const char* tr(Key key) {
     case Key::MatIron:             return zh ? "铁核 (Tillotson)" : "Iron (Tillotson)";
     case Key::MatIce:              return zh ? "水冰 (Tillotson)" : "Water Ice";
     case Key::MatIdealGas:         return zh ? "理想气体 (gamma=5/3)" : "Ideal Gas";
+    case Key::MatGold:             return zh ? "黄金 (Au Tillotson)" : "Gold (Au Tillotson)";
     case Key::PositionRe:          return zh ? "位置 (R_e)" : "Position (R_e)";
     case Key::VelocityKms:         return zh ? "速度 (km/s)" : "Velocity (km/s)";
     case Key::Particles:           return zh ? "天体粒子数" : "Particles";
@@ -169,6 +178,7 @@ const char* tr_preset(DemoPreset preset) {
     case DemoPreset::TheiaTillotson:     return tr(Key::PresetTheiaTillotson);
     case DemoPreset::AccretionDisk:      return tr(Key::PresetAccretionDisk);
     case DemoPreset::GalaxyMerger:       return tr(Key::PresetGalaxyMerger);
+    case DemoPreset::BetaLyrae:          return tr(Key::PresetBetaLyrae);
     case DemoPreset::EmptySandbox:       return tr(Key::PresetEmptySandbox);
     default: return tr(Key::PresetEarthMercury);
     }
@@ -183,10 +193,15 @@ const char* tr_body_name(const std::string& name) {
     if (name == "Theia") return "忒伊亚";
     if (name == "Moon") return "月球";
     if (name == "Jovian Giant") return "气态巨行星";
+    if (name == "Gold Nugget") return "黄金行星块";
+    if (name == "Donut Planet") return "甜甜圈行星";
+    if (name == "Cube Earth") return "立方体地球";
     if (name == "Accretion Disk") return "黑洞吸积盘";
     if (name == "Kerr Black Hole") return "克尔黑洞";
     if (name == "Galaxy A") return "星系 A";
     if (name == "Galaxy B") return "星系 B";
+    if (name == "Beta Lyr Donor") return "渐台二供质星 (B6-8 II)";
+    if (name == "Beta Lyr Gainer" || name == "Beta Lyr Accretor") return "渐台二吸积星与盘 (B0.5 V)";
     return name.c_str();
 }
 

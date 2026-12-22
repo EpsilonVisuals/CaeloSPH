@@ -142,7 +142,7 @@ void main() {
     }
 
     if (is_valid) {
-        rho = max(rho, 1e-6);
+        rho = max(rho, 1e-9);
         div_v /= rho;
         curl_v /= rho;
 

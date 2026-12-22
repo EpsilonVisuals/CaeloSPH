@@ -901,18 +901,23 @@ ParticleCloud GpuSphSolver::build_relaxed_cloud(SceneSetup& setup, bool relax_pl
         return build_particle_cloud(setup, 42);
     }
 
-    // Check if there are any planet bodies to relax
-    bool has_planet = false;
+    // Check if there are any spherical planet or isolated spherical star bodies to relax
+    // (Roche-lobe binaries & exotic shapes like GoldNugget / Torus / Cube preserve their exact t=0 geometry!)
+    bool has_relaxable = false;
     for (const auto& b : setup.bodies) {
-        if (b.kind == BodyKind::Planet) { has_planet = true; break; }
+        if ((b.kind == BodyKind::Planet && b.shape == BodyShape::Sphere) ||
+            (b.kind == BodyKind::Star && b.texture != PlanetTextureId::RocheStar)) {
+            has_relaxable = true;
+            break;
+        }
     }
-    if (!has_planet) {
+    if (!has_relaxable) {
         last_relax_ms_ = 0.0;
         return build_particle_cloud(setup, 42);
     }
 
     relax_steps = std::clamp(relax_steps, 20, 600);
-    const UnitScale scene_units = UnitScale::from_length_mass(kEarthRadius_m, kEarthMass_kg);
+    const UnitScale scene_units = compute_scene_unit_scale(setup);
 
     ParticleCloud combined;
     combined.units = scene_units;
@@ -921,15 +926,17 @@ ParticleCloud GpuSphSolver::build_relaxed_cloud(SceneSetup& setup, bool relax_pl
 
     double worst_residual = 0.0;
 
-    // Pass 1: Relax (or fetch cached relaxed template for) each Planet body so we know exact equilibrium radii
+    // Pass 1: Relax (or fetch cached relaxed template for) each Planet / Star body
     std::vector<const RelaxedTemplate*> planet_tmpls(setup.bodies.size(), nullptr);
     for (std::uint32_t bi = 0; bi < static_cast<std::uint32_t>(setup.bodies.size()); ++bi) {
         const auto& body = setup.bodies[bi];
-        if (body.kind != BodyKind::Planet) continue;
+        if (!(body.kind == BodyKind::Planet && body.shape == BodyShape::Sphere) &&
+            !(body.kind == BodyKind::Star && body.texture != PlanetTextureId::RocheStar)) continue;
 
-        // Cache key covers intrinsic physical structure (independent of position/velocity/spin)
-        char key_buf[256]{};
-        std::snprintf(key_buf, sizeof(key_buf), "R=%.4e|M=%.4e|D=%d|CF=%.3f|MM=%u|CM=%u|TS=%.0f|TC=%.0f|N=%u|S=%d",
+        // Cache key covers intrinsic physical structure + unit scale (independent of position/velocity/spin)
+        char key_buf[320]{};
+        std::snprintf(key_buf, sizeof(key_buf), "K=%u|UL=%.4e|UM=%.4e|R=%.4e|M=%.4e|D=%d|CF=%.3f|MM=%u|CM=%u|TS=%.0f|TC=%.0f|N=%u|S=%d",
+            static_cast<unsigned>(body.kind), scene_units.length_m, scene_units.mass_kg,
             body.radius_m, body.mass_kg, body.differentiated ? 1 : 0, body.core_mass_fraction,
             static_cast<unsigned>(body.mantle_material), static_cast<unsigned>(body.core_material),
             body.surface_temp_K, body.core_temp_K, body.target_particles, relax_steps);
@@ -951,7 +958,7 @@ ParticleCloud GpuSphSolver::build_relaxed_cloud(SceneSetup& setup, bool relax_pl
             iso_setup.alpha_visc = 1.6;
             iso_setup.beta_visc  = 3.0;
 
-            const ParticleCloud raw = build_particle_cloud(iso_setup, 42 + bi);
+            const ParticleCloud raw = build_particle_cloud(iso_setup, 42 + bi, &scene_units);
             upload_cloud(raw, iso_setup);
 
             const int settle_start = (relax_steps * 4) / 5;
@@ -1028,10 +1035,11 @@ ParticleCloud GpuSphSolver::build_relaxed_cloud(SceneSetup& setup, bool relax_pl
     // Pass 3: Assemble final particle cloud at exact positions, velocities, and spins
     for (std::uint32_t bi = 0; bi < static_cast<std::uint32_t>(setup.bodies.size()); ++bi) {
         const auto& body = setup.bodies[bi];
-        if (body.kind != BodyKind::Planet) {
+        if (!(body.kind == BodyKind::Planet && body.shape == BodyShape::Sphere) &&
+            !(body.kind == BodyKind::Star && body.texture != PlanetTextureId::RocheStar)) {
             SceneSetup single = setup;
             single.bodies = {body};
-            const auto part = build_particle_cloud(single, 42 + bi);
+            const auto part = build_particle_cloud(single, 42 + bi, &scene_units);
             const auto base_id = static_cast<std::uint32_t>(combined.count());
             for (std::size_t i = 0; i < part.count(); ++i) {
                 combined.pos_mass.push_back(part.pos_mass[i]);

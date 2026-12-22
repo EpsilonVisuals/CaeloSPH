@@ -24,8 +24,9 @@ const vec2 kQuad[6] = vec2[](
 );
 
 float ref_solid_rho_norm(uint mat_id) {
-    if (mat_id == 1u) return 7800.0 / 23098.0;
-    if (mat_id == 2u) return  917.0 / 23098.0;
+    if (mat_id == 1u) return  7800.0 / 23098.0;
+    if (mat_id == 2u) return   917.0 / 23098.0;
+    if (mat_id == 4u) return 19300.0 / 23098.0;
     return 2700.0 / 23098.0;
 }
 

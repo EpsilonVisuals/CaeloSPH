@@ -10,6 +10,7 @@ enum class MaterialId : std::uint32_t {
     Iron     = 1,  // Tillotson Iron (planetary metallic core)
     Ice      = 2,  // Tillotson Water Ice (icy moons / oceans)
     IdealGas = 3,  // Ideal / Polytropic Gas (gamma = 5/3: stars, disks, nebulae)
+    Gold     = 4,  // Tillotson Gold (Au, rho0 = 19,300 kg/m^3 ultra-dense metal)
 };
 
 inline const char* material_name(MaterialId id) {
@@ -18,6 +19,7 @@ inline const char* material_name(MaterialId id) {
     case MaterialId::Iron:     return "Iron (Core)";
     case MaterialId::Ice:      return "Water Ice";
     case MaterialId::IdealGas: return "Ideal Gas (gamma=5/3)";
+    case MaterialId::Gold:     return "Gold (Au, Tillotson)";
     default: return "Unknown";
     }
 }
@@ -45,6 +47,9 @@ inline TillotsonParamsSI tillotson_params_si(MaterialId id) {
     case MaterialId::Ice:
         // Water Ice (Benz & Asphaug 1999)
         return {917.0, 9.47e9, 9.47e9, 1.0e7, 0.3, 0.1, 10.0, 5.0, 7.73e5, 3.04e6, 2100.0};
+    case MaterialId::Gold:
+        // Pure Gold Au (Tillotson 1962 / Melosh: rho0=19300 kg/m^3, K0=167 GPa, cv=129 J/kg/K)
+        return {19300.0, 1.67e11, 3.10e11, 1.95e6, 0.5, 2.47, 5.0, 5.0, 1.6e6, 5.5e6, 129.0};
     case MaterialId::Silicate:
     default:
         // Granite / Basalt Silicate (Benz et al. 1986)
@@ -60,10 +65,10 @@ struct EosResult {
 };
 
 inline EosResult evaluate_eos_si(MaterialId id, double rho_si, double u_si) {
-    rho_si = std::max(rho_si, 1e-6);
     u_si = std::max(u_si, 1e2);
 
     if (id == MaterialId::IdealGas) {
+        rho_si = std::max(rho_si, 1e-10);
         constexpr double gamma = 5.0 / 3.0;
         const double p = (gamma - 1.0) * rho_si * u_si;
         const double cs = std::sqrt(std::max(1.0, gamma * p / rho_si));
@@ -71,6 +76,8 @@ inline EosResult evaluate_eos_si(MaterialId id, double rho_si, double u_si) {
         const double temp = u_si / 2.07e4;
         return {p, cs, temp};
     }
+
+    rho_si = std::max(rho_si, 1e-6);
 
     const auto mp = tillotson_params_si(id);
     const double eta = rho_si / mp.rho0;

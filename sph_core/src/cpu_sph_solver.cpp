@@ -1616,8 +1616,10 @@ CpuSphSolver::CpuSphSolver(const ParticleCloud& c, CpuSphOptions o)
 }
 
 void CpuSphSolver::update_eos(CpuSphParticle& p) {
-    const auto eos = evaluate_eos_si(static_cast<MaterialId>(p.metadata.material_id),
-        std::max(1e-4, p.density * units_.density_kg_m3), p.internal_energy * units_.energy_j_kg);
+    const auto mat = static_cast<MaterialId>(p.metadata.material_id);
+    const double rho_floor = (mat == MaterialId::IdealGas) ? 1e-10 : 1e-4;
+    const auto eos = evaluate_eos_si(mat,
+        std::max(rho_floor, p.density * units_.density_kg_m3), p.internal_energy * units_.energy_j_kg);
     p.pressure = eos.pressure / units_.pressure_pa;
     p.temperature = std::max(50.0, eos.temperature);
     p.sound_speed = eos.sound_speed / units_.velocity_m_s;
@@ -1733,7 +1735,7 @@ void CpuSphSolver::forces(bool adjust_h) {
                     }
 
                     p.h = hi;
-                    p.density = std::max(rho_val, 1e-6);
+                    p.density = std::max(rho_val, 1e-9);
                     p.neighbors = count;
                     update_eos(p);
                     const double abs_div = std::abs(div_val) / p.density;

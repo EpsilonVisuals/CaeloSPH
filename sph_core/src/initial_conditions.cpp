@@ -15,6 +15,7 @@ const char* preset_name(DemoPreset preset) {
     case DemoPreset::TheiaTillotson:     return "Theia Canonical (Ruiz-Bonilla 2021)";
     case DemoPreset::AccretionDisk:      return "Black Hole Accretion Disk";
     case DemoPreset::GalaxyMerger:       return "Spiral Galaxy Merger";
+    case DemoPreset::BetaLyrae:          return "Beta Lyrae (Roche Lobe)";
     case DemoPreset::EmptySandbox:       return "Empty Sandbox";
     default: return "Unknown";
     }
@@ -115,6 +116,45 @@ BodySpec make_catalog_body(const std::string& catalog_id, Vec3 pos_m, Vec3 vel_m
         b.surface_temp_K = 165.0;
         b.core_temp_K = 12000.0;
         b.target_particles = 12000;
+    } else if (catalog_id == "GoldNugget") {
+        b.name = "Gold Nugget";
+        b.shape = BodyShape::GoldNugget;
+        b.texture = PlanetTextureId::Moon; // Micro-roughness grain modulated by Gold metallic PBR shader
+        b.radius_m = 0.65 * kEarthRadius_m;
+        b.mass_kg = 1.05 * kEarthMass_kg;
+        b.differentiated = false;
+        b.mantle_material = MaterialId::Gold;
+        b.core_material = MaterialId::Gold;
+        b.surface_temp_K = 300.0;
+        b.core_temp_K = 950.0;
+        b.target_particles = 12000;
+    } else if (catalog_id == "DonutPlanet") {
+        b.name = "Donut Planet";
+        b.shape = BodyShape::Torus;
+        b.texture = PlanetTextureId::Earth;
+        b.radius_m = 2.0 * kEarthRadius_m; // Major radius R_0 = 2.0 R_e, tube radius r_0 = 0.56 R_e
+        b.torus_minor_ratio = 0.28;
+        b.mass_kg = 1.65 * kEarthMass_kg;
+        b.differentiated = false;
+        b.mantle_material = MaterialId::Silicate;
+        b.core_material = MaterialId::Iron;
+        b.surface_temp_K = 288.0;
+        b.core_temp_K = 1800.0;
+        b.target_particles = 16384;
+    } else if (catalog_id == "CubeEarth") {
+        b.name = "Cube Earth";
+        b.shape = BodyShape::Cube;
+        b.texture = PlanetTextureId::Earth;
+        b.radius_m = kEarthRadius_m;
+        b.mass_kg = kEarthMass_kg;
+        b.differentiated = true;
+        b.core_mass_fraction = 0.32;
+        b.mantle_material = MaterialId::Silicate;
+        b.core_material = MaterialId::Iron;
+        b.surface_temp_K = 288.0;
+        b.core_temp_K = 5200.0;
+        b.spin_rad_s = 7.2921e-5;
+        b.target_particles = 16384;
     } else {
         b.name = "Earth";
         b.texture = PlanetTextureId::Earth;
@@ -345,6 +385,67 @@ SceneSetup make_galaxy_merger_scene(std::uint32_t total_particles) {
     return s;
 }
 
+SceneSetup make_beta_lyrae_scene(std::uint32_t total_particles) {
+    // Sheliak / Beta Lyrae A (渐台二) — Semi-detached Roche-lobe overflow eclipsing binary
+    // Exact spectro-interferometric benchmark parameters from Mourard et al. (2018, A&A 618:A112)
+    // and Broz et al. (2020, A&A 645:A51, Tables 1, 2, 4):
+    //   Donor  (Beta Lyr Aa2, B6-8 II): M1 = 2.909704 M_sun, R_L_eq = 15.148 R_sun (R_pole ~ 14.1 R_sun),
+    //                                   T_eff = 13,300 K (T_pole ~ 14,300 K), synchronous P = 12.94 d
+    //   Gainer (Beta Lyr Aa1, B0.5 V):  M2 = 13.048 M_sun, R2 = 5.987 R_sun, T_eff = 30,000 K
+    //   Orbit:  a = 58.3967 R_sun (0.2716 AU), e = 0, q = M1/M2 = 0.2230, Omega = 5.61994e-6 rad/s
+    //   L1:     x = +27.23 R_sun (20.52 R_sun from Donor center)
+    //   Disk:   r_in = 8.7 R_sun (535 km/s, 30,000 K) .. r_out = 30.8 R_sun (284 km/s, 8,000 K),
+    //           half-thickness H ~ 6.5 R_sun, M_disk = 1.0e-3 M_sun
+    SceneSetup s{};
+    s.name = "Beta Lyrae (Roche Lobe)";
+    s.enable_sph = true;
+    s.bh_theta = 0.55;
+    s.cfl_factor = 0.28;
+    s.alpha_visc = 1.0;
+    s.beta_visc = 2.0;
+    s.softening_scale = 0.45;
+    s.suggested_camera_dist = 8.8;
+
+    const std::uint32_t n_tot   = std::max(4096u, total_particles);
+    const std::uint32_t n_donor = (n_tot * 58u) / 100u; // Donor core + 3D Roche envelope + ballistic L1 stream
+    const std::uint32_t n_disk  = n_tot - n_donor;      // Gainer core + thick accretion disk
+
+    BodySpec donor{};
+    donor.name = "Beta Lyr Donor";
+    donor.kind = BodyKind::Star;
+    donor.texture = PlanetTextureId::RocheStar;
+    donor.mass_kg = 2.909704 * kSolarMass_kg;
+    donor.radius_m = 15.148 * kSolarRadius_m;
+    donor.differentiated = false;
+    donor.mantle_material = MaterialId::IdealGas;
+    donor.core_material = MaterialId::IdealGas;
+    donor.surface_temp_K = 13300.0;
+    donor.core_temp_K = 2.5e6;
+    donor.position_m = {47.74875 * kSolarRadius_m, 0.0, 0.0};
+    donor.velocity_m_s = {0.0, 186687.78, 0.0};
+    donor.spin_rad_s = 5.61994e-6;
+    donor.target_particles = n_donor;
+
+    BodySpec gainer{};
+    gainer.name = "Beta Lyr Gainer";
+    gainer.kind = BodyKind::AccretionDisk;
+    gainer.texture = PlanetTextureId::RocheStar;
+    gainer.mass_kg = 13.048 * kSolarMass_kg;
+    gainer.radius_m = 5.987 * kSolarRadius_m;
+    gainer.differentiated = false;
+    gainer.mantle_material = MaterialId::IdealGas;
+    gainer.core_material = MaterialId::IdealGas;
+    gainer.surface_temp_K = 30000.0;
+    gainer.core_temp_K = 30000.0;
+    gainer.position_m = {-10.64797 * kSolarRadius_m, 0.0, 0.0};
+    gainer.velocity_m_s = {0.0, -41631.37, 0.0};
+    gainer.target_particles = n_disk;
+
+    s.bodies.push_back(donor);
+    s.bodies.push_back(gainer);
+    return s;
+}
+
 SceneSetup make_empty_sandbox_scene() {
     SceneSetup s{};
     s.name = "Empty Sandbox";
@@ -365,6 +466,7 @@ SceneSetup make_preset_setup(DemoPreset preset, std::uint32_t total_particles) {
     case DemoPreset::TheiaTillotson:     return make_theia_tillotson_scene(total_particles);
     case DemoPreset::AccretionDisk:      return make_accretion_disk_scene(total_particles);
     case DemoPreset::GalaxyMerger:       return make_galaxy_merger_scene(total_particles);
+    case DemoPreset::BetaLyrae:          return make_beta_lyrae_scene(total_particles);
     case DemoPreset::EmptySandbox:       return make_empty_sandbox_scene();
     default: return make_default_impact_scene(total_particles);
     }
@@ -566,32 +668,108 @@ double invert_exp_disk_cdf(double target) {
     return x;
 }
 
+// Exact 1D RK4 Lane-Emden n = 3/2 (gamma = 5/3) polytrope star profile in hydrostatic equilibrium.
+RadialProfile solve_polytrope_profile(const BodySpec& body) {
+    RadialProfile prof{};
+    prof.core_radius_frac = 0.0;
+    const double R = std::max(1e6, body.radius_m);
+    const double M = std::max(1e24, body.mass_kg);
+
+    // Integrate theta'' + (2/xi)*theta' + theta^(3/2) = 0 from xi = 0 to first zero xi_1 (~3.65375)
+    std::vector<double> xi_v, th_v, dth_v;
+    xi_v.reserve(1024); th_v.reserve(1024); dth_v.reserve(1024);
+    double xi = 1e-4;
+    double th = 1.0 - (xi * xi) / 6.0;
+    double dth = -xi / 3.0;
+    xi_v.push_back(0.0); th_v.push_back(1.0); dth_v.push_back(0.0);
+
+    const double h = 0.005;
+    auto rhs = [](double x, double t, double dt, double& out_dt, double& out_ddt) {
+        out_dt = dt;
+        const double t_pos = std::max(0.0, t);
+        out_ddt = -t_pos * std::sqrt(t_pos) - (x > 1e-9 ? (2.0 / x) * dt : 0.0);
+    };
+    while (th > 0.0 && xi < 6.0) {
+        xi_v.push_back(xi); th_v.push_back(th); dth_v.push_back(dth);
+        double k1t, k1d, k2t, k2d, k3t, k3d, k4t, k4d;
+        rhs(xi, th, dth, k1t, k1d);
+        rhs(xi + 0.5 * h, th + 0.5 * h * k1t, dth + 0.5 * h * k1d, k2t, k2d);
+        rhs(xi + 0.5 * h, th + 0.5 * h * k2t, dth + 0.5 * h * k2d, k3t, k3d);
+        rhs(xi + h, th + h * k3t, dth + h * k3d, k4t, k4d);
+        const double next_th = th + (h / 6.0) * (k1t + 2.0 * k2t + 2.0 * k3t + k4t);
+        const double next_dth = dth + (h / 6.0) * (k1d + 2.0 * k2d + 2.0 * k3d + k4d);
+        if (next_th <= 0.0) {
+            const double frac = th / std::max(1e-12, th - next_th);
+            xi_v.push_back(xi + frac * h);
+            th_v.push_back(0.0);
+            dth_v.push_back(dth + frac * (next_dth - dth));
+            break;
+        }
+        xi += h;
+        th = next_th;
+        dth = next_dth;
+    }
+
+    const double xi1 = xi_v.back();
+    const double neg_dth1 = std::max(1e-6, -dth_v.back());
+    const double mean_rho = M / ((4.0 / 3.0) * kPi * R * R * R);
+    const double rho_c = mean_rho * (xi1 / (3.0 * neg_dth1));
+    const double u_coeff = (12.0 * kPi * kG_SI * R * R * rho_c) / (5.0 * xi1 * xi1);
+    const double u_floor = std::max(5e4, body.surface_temp_K * 2.07e4);
+
+    std::size_t cursor = 0;
+    for (int i = 0; i <= RadialProfile::kBins; ++i) {
+        const double x = static_cast<double>(i) / RadialProfile::kBins;
+        const double xi_target = x * xi1;
+        while (cursor + 2 < xi_v.size() && xi_v[cursor + 1] < xi_target) ++cursor;
+        const double span = std::max(1e-12, xi_v[cursor + 1] - xi_v[cursor]);
+        const double t = std::clamp((xi_target - xi_v[cursor]) / span, 0.0, 1.0);
+        const double th_i = std::max(0.0, th_v[cursor] + t * (th_v[cursor + 1] - th_v[cursor]));
+        const double dth_i = dth_v[cursor] + t * (dth_v[cursor + 1] - dth_v[cursor]);
+
+        prof.rho_si[i] = std::max(1e-4 * mean_rho, rho_c * th_i * std::sqrt(th_i));
+        prof.u_si[i] = std::max(u_floor, u_coeff * th_i);
+        prof.enc_mass_frac[i] = std::clamp((-xi_target * xi_target * dth_i) / (xi1 * xi1 * neg_dth1), 0.0, 1.0);
+    }
+    prof.enc_mass_frac[0] = 0.0;
+    prof.enc_mass_frac[RadialProfile::kBins] = 1.0;
+    return prof;
+}
+
 } // namespace
 
-ParticleCloud build_particle_cloud(const SceneSetup& setup, std::uint64_t seed) {
+UnitScale compute_scene_unit_scale(const SceneSetup& setup) {
+    if (setup.bodies.empty()) {
+        return UnitScale::from_length_mass(kEarthRadius_m, kEarthMass_kg);
+    }
+    if (setup.bodies[0].kind == BodyKind::Planet) {
+        return UnitScale::from_length_mass(kEarthRadius_m, kEarthMass_kg);
+    }
+    if (setup.bodies[0].kind == BodyKind::Star) {
+        double total_m = 0.0;
+        for (const auto& b : setup.bodies) total_m += b.mass_kg;
+        const double ref_L = std::max(kSolarRadius_m, setup.bodies[0].radius_m);
+        const double ref_M = std::max(kSolarMass_kg, total_m);
+        return UnitScale::from_length_mass(ref_L, ref_M);
+    }
+    if (setup.bodies[0].kind == BodyKind::AccretionDisk) {
+        return UnitScale::from_length_mass(1.0e9, kSolarMass_kg);
+    }
+    return UnitScale::from_length_mass(3.08567758149e19, 1.0e10 * kSolarMass_kg);
+}
+
+ParticleCloud build_particle_cloud(const SceneSetup& setup, std::uint64_t seed,
+                                   const UnitScale* override_units) {
     ParticleCloud cloud;
     cloud.sph_enabled = setup.enable_sph;
     cloud.suggested_camera_distance = setup.suggested_camera_dist;
 
     if (setup.bodies.empty()) {
-        cloud.units = UnitScale::from_length_mass(kEarthRadius_m, kEarthMass_kg);
+        cloud.units = override_units ? *override_units : UnitScale::from_length_mass(kEarthRadius_m, kEarthMass_kg);
         return cloud;
     }
 
-    // Pick reference length & mass scale from the primary (largest) body
-    double ref_L = kEarthRadius_m;
-    double ref_M = kEarthMass_kg;
-    if (setup.bodies[0].kind == BodyKind::Planet) {
-        ref_L = kEarthRadius_m;
-        ref_M = kEarthMass_kg;
-    } else if (setup.bodies[0].kind == BodyKind::AccretionDisk) {
-        ref_L = 1.0e9;
-        ref_M = kSolarMass_kg;
-    } else {
-        ref_L = 3.08567758149e19; // 1 kpc
-        ref_M = 1.0e10 * kSolarMass_kg;
-    }
-    cloud.units = UnitScale::from_length_mass(ref_L, ref_M);
+    cloud.units = override_units ? *override_units : compute_scene_unit_scale(setup);
 
     std::size_t total_est = 0;
     for (const auto& b : setup.bodies) total_est += b.target_particles;
@@ -622,17 +800,532 @@ ParticleCloud build_particle_cloud(const SceneSetup& setup, std::uint64_t seed) 
 
     const double golden_angle = kPi * (3.0 - std::sqrt(5.0));
 
+    // Special coupled semi-detached Roche-lobe binary builder (Beta Lyrae / Sheliak):
+    // Uses compact stellar gravity cores (flags & 8u) + equal-low-mass SPH gas particles across
+    // (1) Donor's exact 3D corotating Roche-equipotential teardrop envelope,
+    // (2) Coriolis-deflected ballistic L1 mass-transfer stream, and
+    // (3) Mourard (2018) / Broz (2020) optically thick accretion disk (8.7..30.8 R_sun, H ~ 6.5 R_sun, 1e-3 M_sun).
+    // This resolves the 1e-3 M_sun disk & L1 mass-transfer stream cleanly without 1000:1 SPH particle mass ratios!
+    if (setup.bodies.size() == 2 &&
+        setup.bodies[0].kind == BodyKind::Star && setup.bodies[0].texture == PlanetTextureId::RocheStar &&
+        setup.bodies[1].kind == BodyKind::AccretionDisk && setup.bodies[1].texture == PlanetTextureId::RocheStar) {
+        const auto& donor  = setup.bodies[0];
+        const auto& gainer = setup.bodies[1];
+
+        const Vec3 r1 = donor.position_m / cloud.units.length_m;
+        const Vec3 v1 = donor.velocity_m_s / cloud.units.velocity_m_s;
+        const Vec3 r2 = gainer.position_m / cloud.units.length_m;
+        const Vec3 v2 = gainer.velocity_m_s / cloud.units.velocity_m_s;
+        const double M1 = std::max(1e-3, donor.mass_kg / cloud.units.mass_kg);
+        const double M2 = std::max(1e-3, gainer.mass_kg / cloud.units.mass_kg);
+        const double M_tot = M1 + M2;
+
+        const Vec3 r_com = (r1 * M1 + r2 * M2) / M_tot;
+        const Vec3 v_com = (v1 * M1 + v2 * M2) / M_tot;
+
+        const Vec3 a_vec = r1 - r2;
+        const double a_sep = std::max(0.5, a_vec.length());
+        const Vec3 ex = a_vec / a_sep;
+        Vec3 h_vec = (r1 - r2).cross(v1 - v2);
+        const Vec3 ez = (h_vec.length() > 1e-8) ? h_vec.normalized() : Vec3{0.0, 0.0, 1.0};
+        const Vec3 ey = ez.cross(ex).normalized();
+
+        const double x1 = (r1 - r_com).dot(ex); // > 0 (Donor on +x axis)
+        const double x2 = (r2 - r_com).dot(ex); // < 0 (Gainer on -x axis)
+        const double omega = (donor.spin_rad_s > 0.0)
+            ? (donor.spin_rad_s * cloud.units.time_s)
+            : std::sqrt(M_tot / (a_sep * a_sep * a_sep));
+
+        const double h_core1 = 0.62;
+        const double h_core2 = 0.36;
+        const double eps1 = std::max(1e-4, setup.softening_scale * h_core1);
+        const double eps2 = std::max(1e-4, setup.softening_scale * h_core2);
+        const double eps1_2 = eps1 * eps1;
+        const double eps2_2 = eps2 * eps2;
+
+        auto to_world_pos = [&](Vec3 l) { return r_com + ex * l.x + ey * l.y + ez * l.z; };
+        auto to_world_vec = [&](Vec3 l) { return ex * l.x + ey * l.y + ez * l.z; };
+
+        auto roche_phi = [&](double lx, double ly, double lz) {
+            const double d1 = std::sqrt((lx - x1) * (lx - x1) + ly * ly + lz * lz + eps1_2);
+            const double d2 = std::sqrt((lx - x2) * (lx - x2) + ly * ly + lz * lz + eps2_2);
+            return -M1 / d1 - M2 / d2 - 0.5 * omega * omega * (lx * lx + ly * ly);
+        };
+        auto roche_dphi_dx = [&](double lx) {
+            const double dx1 = lx - x1;
+            const double dx2 = lx - x2;
+            const double r1_3 = std::pow(dx1 * dx1 + eps1_2, 1.5);
+            const double r2_3 = std::pow(dx2 * dx2 + eps2_2, 1.5);
+            return (M1 * dx1) / r1_3 + (M2 * dx2) / r2_3 - omega * omega * lx;
+        };
+
+        // Exact L1 Lagrange saddle point between Gainer (x2) and Donor (x1)
+        double lo = x2 + 0.08 * a_sep;
+        double hi = x1 - 0.08 * a_sep;
+        for (int it = 0; it < 52; ++it) {
+            const double mid = 0.5 * (lo + hi);
+            if (roche_dphi_dx(mid) > 0.0) lo = mid;
+            else hi = mid;
+        }
+        const double x_L1 = 0.5 * (lo + hi);
+        const double phi_L1 = roche_phi(x_L1, 0.0, 0.0);
+        const double phi_c1 = roche_phi(x1, 0.0, 0.0);
+        const double dphi_max = std::max(1e-4, phi_L1 - phi_c1);
+        const double phi_surf = phi_L1 + 0.015 * dphi_max; // 1.5% Roche-lobe overfill drives live L1 overflow
+
+        const std::uint32_t N0 = std::max(128u, donor.target_particles);
+        const std::uint32_t N1 = std::max(128u, gainer.target_particles);
+        const std::uint32_t N_stream = std::max(64u, N0 / 9u);
+        const std::uint32_t N_env    = (N0 > N_stream + 1u) ? (N0 - 1u - N_stream) : 64u;
+        const std::uint32_t N_disk   = (N1 > 1u) ? (N1 - 1u) : 64u;
+
+        // Real Mourard (2018) / Broz (2020) disk mass (1.0e-3 M_sun) sets the shared equal SPH gas particle mass!
+        const double M_disk_sim = (1.0e-3 * kSolarMass_kg) / cloud.units.mass_kg;
+        const double mp_gas = M_disk_sim / static_cast<double>(N_disk);
+        const double M_env_sim = mp_gas * static_cast<double>(N_env);
+        const double M1_core = std::max(0.5 * M1, M1 - M_env_sim);
+
+        // 1) Donor gravitating core (hidden non-hydro sink so luminous Roche envelope defines the teardrop photosphere)
+        {
+            const auto pid = static_cast<std::uint32_t>(cloud.pos_mass.size());
+            cloud.pos_mass.push_back({static_cast<float>(r1.x), static_cast<float>(r1.y),
+                                      static_cast<float>(r1.z), static_cast<float>(M1_core)});
+            cloud.vel_h.push_back({static_cast<float>(v1.x), static_cast<float>(v1.y),
+                                   static_cast<float>(v1.z), static_cast<float>(h_core1)});
+            const double u_core = (donor.core_temp_K * 2.07e4) / cloud.units.energy_j_kg;
+            cloud.thermo.push_back({1.0f, static_cast<float>(std::max(1e-4, u_core)),
+                                    static_cast<float>(donor.core_temp_K), -1.0f});
+            cloud.mat_flags.push_back({static_cast<std::uint32_t>(MaterialId::IdealGas), 0u, 4u | 8u, pid});
+            cloud.visual.push_back({0.0f, 0.0f, 1.0f,
+                static_cast<float>(static_cast<std::uint32_t>(PlanetTextureId::RocheStar)) + 0.01f});
+        }
+
+        // 2) Exact 3D corotating Roche-equipotential Donor envelope (gamma = 5/3 hydrostatic polytrope: u = 3/5 * dPhi)
+        const double R_lobe_box = std::max(0.6, (x1 - x_L1) * 1.04);
+        const double mean_rho_env = M_env_sim / ((4.0 / 3.0) * kPi * std::pow(donor.radius_m / cloud.units.length_m, 3.0));
+        std::uint32_t placed_env = 0u;
+        const std::uint32_t max_trials = N_env * 120u;
+        for (std::uint32_t trial = 0u; trial < max_trials && placed_env < N_env; ++trial) {
+            // Uniform point inside sphere of radius R_lobe_box around Donor center (x1, 0, 0)
+            const double cos_t = 2.0 * u01(rng) - 1.0;
+            const double sin_t = std::sqrt(std::max(0.0, 1.0 - cos_t * cos_t));
+            const double phi_a = 2.0 * kPi * u01(rng);
+            const double rad   = R_lobe_box * std::cbrt(u01(rng));
+            const double lx = x1 + rad * sin_t * std::cos(phi_a);
+            if (lx < x_L1 - 0.025) continue;
+            const double ly = rad * sin_t * std::sin(phi_a);
+            const double lz = rad * cos_t;
+
+            const double phi_val = roche_phi(lx, ly, lz);
+            if (phi_val >= phi_surf) continue;
+            const double eta = std::clamp((phi_surf - phi_val) / (phi_surf - phi_c1), 0.0, 1.0);
+            if (u01(rng) > eta * std::sqrt(eta)) continue;
+
+            // Exact 3D hydrostatic equilibrium u = (3/5) * (Phi_surf - Phi_eff), with von Zeipel gravity darkening floor
+            const double polar_f = std::clamp(std::abs(lz) / 0.90, 0.0, 1.0);
+            const double T_phot = 10800.0 + 3500.0 * polar_f; // ~10,800 K at L1 nose -> ~14,300 K at poles (avg ~13,300 K)
+            const double u_phot = (T_phot * 2.07e4) / cloud.units.energy_j_kg;
+            const double u_sim = std::max(u_phot, 0.6 * (phi_surf - phi_val));
+            const double rho_sim = std::max(1e-7, mean_rho_env * (0.12 + 4.8 * eta * std::sqrt(eta)));
+            const double p_sim = (2.0 / 3.0) * rho_sim * u_sim;
+            const double temp_K = std::max(T_phot, (u_sim * cloud.units.energy_j_kg) / 2.07e4);
+            const double h_sim = std::clamp(1.35 * std::cbrt(mp_gas / rho_sim), 0.055, 0.22);
+
+            const Vec3 loc{lx, ly, lz};
+            const Vec3 v_rot_loc{-omega * ly, omega * lx, 0.0};
+            const Vec3 rel_d{lx - x1, ly, lz};
+            const Vec3 dir_d = (rel_d.length() > 1e-8) ? rel_d.normalized() : Vec3{0.0, 0.0, 1.0};
+            const double shell = std::clamp(1.0 - eta, 0.02, 0.99);
+            push(to_world_pos(loc), v_com + to_world_vec(v_rot_loc), mp_gas, h_sim,
+                 rho_sim, u_sim, temp_K, p_sim,
+                 MaterialId::IdealGas, 0u, (shell > 0.72), to_world_vec(dir_d), PlanetTextureId::RocheStar, shell);
+            ++placed_env;
+        }
+
+        // 3) Exact RK4 Coriolis-deflected ballistic L1 mass-transfer stream (Lubow & Shu 1975)
+        const double r_in_sim  = (8.7 * kSolarRadius_m) / cloud.units.length_m;
+        const double r_out_sim = (30.8 * kSolarRadius_m) / cloud.units.length_m;
+        const double H_out_sim = (6.5 * kSolarRadius_m) / cloud.units.length_m;
+
+        auto corot_accel = [&](Vec3 p, Vec3 v) -> Vec3 {
+            const Vec3 d1{p.x - x1, p.y, p.z};
+            const Vec3 d2{p.x - x2, p.y, p.z};
+            const double i1 = 1.0 / std::pow(d1.length_sq() + eps1_2, 1.5);
+            const double i2 = 1.0 / std::pow(d2.length_sq() + eps2_2, 1.5);
+            Vec3 a = d1 * (-M1 * i1) + d2 * (-M2 * i2);
+            a.x += omega * omega * p.x + 2.0 * omega * v.y;
+            a.y += omega * omega * p.y - 2.0 * omega * v.x;
+            return a;
+        };
+
+        struct StreamNode { Vec3 p, v; };
+        std::vector<StreamNode> traj;
+        traj.reserve(256);
+        Vec3 sp{x_L1 - 0.02, 0.0, 0.0};
+        Vec3 sv{-0.09, 0.0, 0.0};
+        traj.push_back({sp, sv});
+        const double dt_rk = 0.014;
+        for (int step = 0; step < 300; ++step) {
+            const Vec3 k1p = sv;
+            const Vec3 k1v = corot_accel(sp, sv);
+            const Vec3 k2p = sv + k1v * (0.5 * dt_rk);
+            const Vec3 k2v = corot_accel(sp + k1p * (0.5 * dt_rk), k2p);
+            const Vec3 k3p = sv + k2v * (0.5 * dt_rk);
+            const Vec3 k3v = corot_accel(sp + k2p * (0.5 * dt_rk), k3p);
+            const Vec3 k4p = sv + k3v * dt_rk;
+            const Vec3 k4v = corot_accel(sp + k3p * dt_rk, k4p);
+            sp += (k1p + k2p * 2.0 + k3p * 2.0 + k4p) * (dt_rk / 6.0);
+            sv += (k1v + k2v * 2.0 + k3v * 2.0 + k4v) * (dt_rk / 6.0);
+            traj.push_back({sp, sv});
+            const double dist_gainer = std::hypot(sp.x - x2, sp.y);
+            if (dist_gainer <= r_out_sim * 0.96) break;
+        }
+        const double phi_hotspot = std::atan2(traj.back().p.y, traj.back().p.x - x2);
+
+        const double stream_rho = std::max(1e-7, (mp_gas * static_cast<double>(N_stream)) / 0.25);
+        for (std::uint32_t i = 0; i < N_stream; ++i) {
+            const double frac = (static_cast<double>(i) + u01(rng)) / static_cast<double>(N_stream);
+            const double fidx = frac * static_cast<double>(traj.size() - 1);
+            const std::size_t idx0 = std::min(traj.size() - 2, static_cast<std::size_t>(fidx));
+            const double w = fidx - static_cast<double>(idx0);
+            const Vec3 p_base = traj[idx0].p * (1.0 - w) + traj[idx0 + 1].p * w;
+            const Vec3 v_base = traj[idx0].v * (1.0 - w) + traj[idx0 + 1].v * w;
+
+            const double sigma_t = 0.065 * (1.0 + 0.55 * frac);
+            const Vec3 loc{p_base.x + n01(rng) * sigma_t * 0.45,
+                           p_base.y + n01(rng) * sigma_t,
+                           p_base.z + n01(rng) * sigma_t};
+            const Vec3 v_inert_loc{v_base.x - omega * loc.y, v_base.y + omega * loc.x, v_base.z};
+
+            const double temp_K = 11500.0 + 13500.0 * (frac * frac); // Shocks up to ~25,000 K at disk Hot Spot
+            const double u_sim = std::max(1e-5, (temp_K * 2.07e4) / cloud.units.energy_j_kg);
+            const double p_sim = (2.0 / 3.0) * stream_rho * u_sim;
+            const double h_sim = 0.085 + 0.03 * frac;
+            const Vec3 s_dir = (v_base.length() > 1e-8) ? v_base.normalized() : Vec3{-1.0, 0.0, 0.0};
+            push(to_world_pos(loc), v_com + to_world_vec(v_inert_loc), mp_gas, h_sim,
+                 stream_rho, u_sim, temp_K, p_sim,
+                 MaterialId::IdealGas, 0u, true, to_world_vec(s_dir), PlanetTextureId::RocheStar, 0.94);
+        }
+
+        // 4) Gainer visible hot B0.5 V companion core (flags = 8u: non-hydro gravitating star)
+        {
+            const auto pid = static_cast<std::uint32_t>(cloud.pos_mass.size());
+            cloud.pos_mass.push_back({static_cast<float>(r2.x), static_cast<float>(r2.y),
+                                      static_cast<float>(r2.z), static_cast<float>(M2)});
+            cloud.vel_h.push_back({static_cast<float>(v2.x), static_cast<float>(v2.y),
+                                   static_cast<float>(v2.z), static_cast<float>(h_core2)});
+            const double u_g = (gainer.surface_temp_K * 2.07e4) / cloud.units.energy_j_kg;
+            cloud.thermo.push_back({1.0f, static_cast<float>(std::max(1e-4, u_g)),
+                                    static_cast<float>(gainer.surface_temp_K), -1.0f});
+            cloud.mat_flags.push_back({static_cast<std::uint32_t>(MaterialId::IdealGas), 1u, 8u, pid});
+            cloud.visual.push_back({0.0f, 0.0f, 1.0f,
+                static_cast<float>(static_cast<std::uint32_t>(PlanetTextureId::RocheStar)) + 0.99f});
+        }
+
+        // 5) Thick optically-opaque accretion disk around Gainer (Mourard 2018 / Broz 2020):
+        //    r_in = 8.7 R_sun (v_kep ~ 535 km/s, 30,000 K), r_out = 30.8 R_sun (v_kep ~ 284 km/s, 8,000 K),
+        //    half-thickness H ~ 6.5 R_sun, total disk mass = 1.0e-3 M_sun (equal particle mass mp_gas!)
+        struct DiskPart { Vec3 p, v; double h, rho, u, temp, pres, r_frac; };
+        std::vector<DiskPart> dp;
+        dp.reserve(N_disk);
+        Vec3 disk_v_mean{};
+        const double disk_vol = kPi * (r_out_sim * r_out_sim - r_in_sim * r_in_sim) * (1.6 * H_out_sim);
+        const double h_disk_base = std::clamp(1.35 * std::cbrt(disk_vol / std::max(64.0, static_cast<double>(N_disk))), 0.06, 0.20);
+        for (std::uint32_t i = 0; i < N_disk; ++i) {
+            const double t_u = u01(rng);
+            const double r = r_in_sim + (r_out_sim - r_in_sim) * std::pow(t_u, 0.88);
+            const double r_frac = std::clamp((r - r_in_sim) / (r_out_sim - r_in_sim), 0.0, 0.98);
+            const double phi_u = 2.0 * kPi * u01(rng);
+            const double spiral = 2.2 * std::log(r / r_in_sim);
+            const double phi = phi_u - 0.14 * std::sin(2.0 * (phi_u - spiral));
+
+            const double H_r = H_out_sim * (0.34 + 0.66 * r_frac);
+            const double z = std::clamp(n01(rng) * (0.56 * H_r), -1.15 * H_r, 1.15 * H_r);
+            const Vec3 rel{r * std::cos(phi), r * std::sin(phi), z};
+
+            // Exact softened Keplerian orbital speed around Gainer (inner ~515 km/s, outer ~283 km/s)
+            const double v_kep = std::sqrt((M2 * r * r) / std::pow(r * r + eps2_2, 1.5));
+            const Vec3 v_loc{-v_kep * std::sin(phi), v_kep * std::cos(phi), n01(rng) * 0.04 * v_kep};
+            disk_v_mean += v_loc;
+
+            // Mourard/Broz temperature gradient: 30,000 K inner rim -> 8,000 K outer rim + Hot Spot where L1 stream hits
+            double dphi_hs = std::fmod(std::abs(phi - phi_hotspot), 2.0 * kPi);
+            if (dphi_hs > kPi) dphi_hs = 2.0 * kPi - dphi_hs;
+            const double hs_r = std::exp(-std::pow((r_frac - 0.92) / 0.18, 2.0));
+            const double hs_a = std::exp(-std::pow(dphi_hs / 0.42, 2.0));
+            const double temp_K = std::max(7200.0, 30000.0 * std::pow(r_in_sim / r, 1.05)) + 13000.0 * hs_r * hs_a;
+
+            const double u_sim = std::max(1e-5, (temp_K * 2.07e4) / cloud.units.energy_j_kg);
+            const double rho_sim = std::max(1e-7, M_disk_sim / (2.0 * kPi * r * (r_out_sim - r_in_sim) * (1.8 * H_r)));
+            const double p_sim = (2.0 / 3.0) * rho_sim * u_sim;
+            dp.push_back({rel, v_loc, h_disk_base * (0.85 + 0.45 * r_frac), rho_sim, u_sim, temp_K, p_sim, r_frac});
+        }
+        if (!dp.empty()) disk_v_mean = disk_v_mean / static_cast<double>(dp.size());
+        for (const auto& d : dp) {
+            const Vec3 loc{x2 + d.p.x, d.p.y, d.p.z};
+            push(to_world_pos(loc), v2 + to_world_vec(d.v - disk_v_mean), mp_gas, d.h,
+                 d.rho, d.u, d.temp, d.pres,
+                 MaterialId::IdealGas, 1u, true, to_world_vec(d.p.normalized()), PlanetTextureId::RocheStar,
+                 0.62 + 0.36 * d.r_frac);
+        }
+        return cloud;
+    }
+
     for (std::uint32_t bi = 0; bi < static_cast<std::uint32_t>(setup.bodies.size()); ++bi) {
         const auto& body = setup.bodies[bi];
         const std::uint32_t N = std::max(64u, body.target_particles);
         const Vec3 pos0_sim = body.position_m / cloud.units.length_m;
         const Vec3 vel0_sim = body.velocity_m_s / cloud.units.velocity_m_s;
 
-        if (body.kind == BodyKind::Planet) {
+        if (body.kind == BodyKind::Planet && body.shape == BodyShape::GoldNugget) {
+            // Irregular 3D FBM-sculpted planetary Gold Nugget (Tillotson Gold EOS, rho0 = 19,300 kg/m^3).
+            // Uniform cubic lattice cropped to sculpted nugget surface with local equilibrium density:
+            // zero spurious pressure blast at t=0 -> realistically slumps under self-gravity into a molten gold sphere!
+            const double R_sim = std::max(0.05, body.radius_m / cloud.units.length_m);
+            const auto prof = solve_planet_profile(body);
+            const double spin_sim = body.spin_rad_s * cloud.units.time_s;
+
+            auto nugget_scale = [](Vec3 d) {
+                double f = 0.0;
+                f += 0.16 * std::sin(2.0 * d.x + 1.1 * d.y - 0.7 * d.z);
+                f += 0.14 * std::cos(1.7 * d.y - 2.3 * d.z + 0.5 * d.x);
+                f += 0.11 * std::sin(3.4 * d.x * d.y + 2.9 * d.z);
+                f += 0.09 * std::cos(4.1 * d.y * d.z - 3.6 * d.x);
+                f += 0.06 * std::sin(5.5 * d.x - 4.8 * d.y + 5.2 * d.z);
+                const double el = 1.0 + 0.15 * (d.x * d.x) - 0.10 * (d.z * d.z);
+                return std::clamp(el * (1.0 + f), 0.66, 1.32);
+            };
+            auto nugget_sdf = [&](Vec3 p) {
+                const double r = p.length();
+                if (r < 1e-8) return -R_sim;
+                return r - R_sim * nugget_scale(p / r);
+            };
+
+            const double vol_est = (4.0 / 3.0) * kPi * R_sim * R_sim * R_sim * 1.04;
+            const double dx = std::cbrt(vol_est / static_cast<double>(N));
+            const double dV = dx * dx * dx;
+            const int half_n = std::clamp(static_cast<int>(std::ceil((1.34 * R_sim) / dx)), 4, 48);
+            const double h_sim = 1.35 * dx;
+
+            for (int iz = -half_n; iz <= half_n; ++iz) {
+                for (int iy = -half_n; iy <= half_n; ++iy) {
+                    for (int ix = -half_n; ix <= half_n; ++ix) {
+                        const Vec3 loc{(ix + 0.5 * ((iz & 1) ? 0.5 : -0.5)) * dx,
+                                       (iy + 0.5 * ((iz & 1) ? 0.5 : -0.5)) * dx,
+                                       iz * dx};
+                        const double r = loc.length();
+                        const Vec3 dir = (r > 1e-8) ? (loc / r) : Vec3{0.0, 0.0, 1.0};
+                        const double R_loc = R_sim * nugget_scale(dir);
+                        if (r > R_loc) continue;
+
+                        const double r_frac = std::clamp(r / std::max(1e-6, R_loc), 0.0, 0.995);
+                        const int bin = std::clamp(static_cast<int>(r_frac * RadialProfile::kBins), 0, RadialProfile::kBins);
+                        const MaterialId mat = body.mantle_material;
+                        const double rho_si = prof.rho_si[bin];
+                        const double u_si = prof.u_si[bin];
+                        const auto eos = evaluate_eos_si(mat, rho_si, u_si);
+                        const double rho_sim = rho_si / cloud.units.density_kg_m3;
+                        const double mp_sim = rho_sim * dV;
+
+                        // Outward sculpted facet normal via SDF finite differences
+                        const double eps_n = 0.04 * R_sim;
+                        Vec3 grad{
+                            nugget_sdf({loc.x + eps_n, loc.y, loc.z}) - nugget_sdf({loc.x - eps_n, loc.y, loc.z}),
+                            nugget_sdf({loc.x, loc.y + eps_n, loc.z}) - nugget_sdf({loc.x, loc.y - eps_n, loc.z}),
+                            nugget_sdf({loc.x, loc.y, loc.z + eps_n}) - nugget_sdf({loc.x, loc.y, loc.z - eps_n})
+                        };
+                        const Vec3 n_out = (grad.length() > 1e-8) ? grad.normalized() : dir;
+                        const Vec3 v_rot{-loc.y * spin_sim, loc.x * spin_sim, 0.0};
+                        push(pos0_sim + loc, vel0_sim + v_rot, mp_sim, h_sim,
+                             rho_sim, u_si / cloud.units.energy_j_kg, eos.temperature,
+                             eos.pressure / cloud.units.pressure_pa,
+                             mat, bi, (r_frac > 0.80), n_out, body.texture, r_frac);
+                    }
+                }
+            }
+        } else if (body.kind == BodyKind::Planet && body.shape == BodyShape::Cube) {
+            // Cube Planet (e.g. Cube Earth): razor-sharp 6-faced cubic lattice with volume = 4/3*pi*R^3,
+            // differentiated iron core + zero-overpressure silicate crust & 2K Earth texture ->
+            // collapses dramatically under self-gravity from a cube into a sphere!
+            const double R_sim = std::max(0.05, body.radius_m / cloud.units.length_m);
+            const double L_sim = R_sim * std::cbrt(kPi / 6.0); // Half-edge so (2L)^3 = 4/3*pi*R^3
+            const auto prof = solve_planet_profile(body);
+            const double spin_sim = body.spin_rad_s * cloud.units.time_s;
+
+            const int M = std::clamp(static_cast<int>(std::round(std::cbrt(static_cast<double>(N)))), 8, 64);
+            const double dx = (2.0 * L_sim) / static_cast<double>(M);
+            const double dV = dx * dx * dx;
+            const double h_sim = 1.35 * dx;
+
+            for (int iz = 0; iz < M; ++iz) {
+                for (int iy = 0; iy < M; ++iy) {
+                    for (int ix = 0; ix < M; ++ix) {
+                        const Vec3 loc{
+                            -L_sim + (ix + 0.5) * dx,
+                            -L_sim + (iy + 0.5) * dx,
+                            -L_sim + (iz + 0.5) * dx
+                        };
+                        const double r = loc.length();
+                        const double r_linf = std::max({std::abs(loc.x), std::abs(loc.y), std::abs(loc.z)}) / L_sim;
+                        const double r_frac = std::clamp(r_linf, 0.0, 0.995);
+                        const int bin = std::clamp(static_cast<int>(r_frac * RadialProfile::kBins), 0, RadialProfile::kBins);
+                        const bool in_core = body.differentiated && ((r / L_sim) < prof.core_radius_frac);
+                        const MaterialId mat = in_core ? body.core_material : body.mantle_material;
+                        const double rho_si = prof.rho_si[bin];
+                        const double u_si = prof.u_si[bin];
+                        const auto eos = evaluate_eos_si(mat, rho_si, u_si);
+                        const double rho_sim = rho_si / cloud.units.density_kg_m3;
+                        const double mp_sim = rho_sim * dV;
+
+                        const Vec3 dir = (r > 1e-8) ? (loc / r) : Vec3{0.0, 0.0, 1.0};
+                        const Vec3 v_rot{-loc.y * spin_sim, loc.x * spin_sim, 0.0};
+                        push(pos0_sim + loc, vel0_sim + v_rot, mp_sim, h_sim,
+                             rho_sim, u_si / cloud.units.energy_j_kg, eos.temperature,
+                             eos.pressure / cloud.units.pressure_pa,
+                             mat, bi, (r_frac > 0.80), dir, body.texture, r_frac);
+                    }
+                }
+            }
+        } else if (body.kind == BodyKind::Planet && body.shape == BodyShape::Torus) {
+            // Centrifugally Balanced Toroidal ("Donut") Planet (Wong 1974 / Ansorg et al. 2003):
+            //   - Tube cross-section solved in 1D cylindrical hydrostatic balance (Tillotson EOS)
+            //   - Azimuthal spin Omega computed via exact 96-point ring quadrature of inward self-gravity
+            //   - Smoothly wraps 2K Earth continents around the donut & develops natural Jeans bead instability!
+            const double R_maj = std::max(0.25, body.radius_m / cloud.units.length_m);
+            const double r_min = R_maj * std::clamp(body.torus_minor_ratio, 0.14, 0.44);
+            const double R_maj_m = R_maj * cloud.units.length_m;
+            const double r_min_m = r_min * cloud.units.length_m;
+
+            // 1) Solve 1D cylindrical tube hydrostatic density profile from skin P(r_min)=0 inward to centerline
+            constexpr int kTBins = 64;
+            std::array<double, kTBins + 1> t_rho_si{};
+            std::array<double, kTBins + 1> t_u_si{};
+            const MaterialId mat = body.mantle_material;
+            const double cv = (mat == MaterialId::IdealGas) ? 2.07e4 : tillotson_params_si(mat).cv;
+            const double rho0 = (mat == MaterialId::IdealGas)
+                ? (body.mass_kg / (2.0 * kPi * kPi * R_maj_m * r_min_m * r_min_m))
+                : tillotson_params_si(mat).rho0;
+            for (int i = 0; i <= kTBins; ++i) {
+                const double x = static_cast<double>(i) / kTBins;
+                const double temp = body.surface_temp_K + (body.core_temp_K - body.surface_temp_K) * (1.0 - x * x);
+                t_u_si[i] = std::max(5e4, temp * cv);
+                t_rho_si[i] = rho0 * (1.0 + 0.18 * (1.0 - x * x));
+            }
+            const double ds_m = r_min_m / kTBins;
+            for (int iter = 0; iter < 5 && mat != MaterialId::IdealGas; ++iter) {
+                std::array<double, kTBins + 1> m_lin{}; // mass per unit tube length [kg/m]
+                for (int i = 1; i <= kTBins; ++i) {
+                    const double s_mid = (i - 0.5) * ds_m;
+                    const double rho_mid = 0.5 * (t_rho_si[i - 1] + t_rho_si[i]);
+                    m_lin[i] = m_lin[i - 1] + 2.0 * kPi * s_mid * ds_m * rho_mid;
+                }
+                std::array<double, kTBins + 1> p_eq{};
+                for (int i = kTBins - 1; i >= 0; --i) {
+                    const double s_mid = std::max(0.5 * ds_m, (i + 0.5) * ds_m);
+                    const double m_mid = 0.5 * (m_lin[i] + m_lin[i + 1]);
+                    const double rho_mid = 0.5 * (t_rho_si[i] + t_rho_si[i + 1]);
+                    const double g_cyl = (2.0 * kG_SI * m_mid) / s_mid;
+                    p_eq[i] = p_eq[i + 1] + rho_mid * g_cyl * ds_m;
+                }
+                for (int i = 0; i <= kTBins; ++i) {
+                    double lo = rho0 * 0.99, hi = rho0 * 2.8;
+                    for (int b = 0; b < 16; ++b) {
+                        const double mid = 0.5 * (lo + hi);
+                        if (evaluate_eos_si(mat, mid, t_u_si[i]).pressure < p_eq[i]) lo = mid;
+                        else hi = mid;
+                    }
+                    t_rho_si[i] = 0.5 * (lo + hi);
+                }
+            }
+
+            // 2) Build regular azimuthal slices x concentric tube cross-section rings
+            const double vol_torus = 2.0 * kPi * kPi * R_maj * r_min * r_min;
+            const double dx = std::cbrt(vol_torus / static_cast<double>(N));
+            const int n_phi = std::max(28, static_cast<int>(std::round((2.0 * kPi * R_maj) / dx)));
+            const int n_rings = std::max(3, static_cast<int>(std::round(r_min / dx)));
+            const double dr_t = r_min / static_cast<double>(n_rings);
+            const double dphi = (2.0 * kPi) / static_cast<double>(n_phi);
+
+            struct TorusCell { Vec3 loc; Vec3 n_out; double mp; double rho_sim; double u_sim; double temp; double p_sim; double shell; };
+            std::vector<TorusCell> cells;
+            cells.reserve(N + 512);
+            double total_m_sim = 0.0;
+
+            for (int ip = 0; ip < n_phi; ++ip) {
+                const double phi = (static_cast<double>(ip) + 0.5) * dphi;
+                const double cphi = std::cos(phi), sphi = std::sin(phi);
+
+                for (int ir = 0; ir < n_rings; ++ir) {
+                    const double s_in  = static_cast<double>(ir) * dr_t;
+                    const double s_out = static_cast<double>(ir + 1) * dr_t;
+                    const double s_mid = (ir == 0) ? (0.45 * dr_t) : (0.5 * (s_in + s_out));
+                    const double s_frac = std::clamp(s_mid / r_min, 0.0, 0.995);
+                    const int bin = std::clamp(static_cast<int>(s_frac * kTBins), 0, kTBins);
+                    const double rho_si = t_rho_si[bin];
+                    const double u_si = t_u_si[bin];
+                    const auto eos = evaluate_eos_si(mat, rho_si, u_si);
+                    const double rho_sim = rho_si / cloud.units.density_kg_m3;
+
+                    const double ring_area = kPi * (s_out * s_out - s_in * s_in);
+                    const int n_th = (ir == 0) ? 1 : std::max(6, static_cast<int>(std::round((2.0 * kPi * s_mid) / dx)));
+                    const double area_per = ring_area / static_cast<double>(n_th);
+                    const double th_off = ((ip & 1) ? 0.5 : 0.0) * (2.0 * kPi / static_cast<double>(n_th));
+
+                    for (int it = 0; it < n_th; ++it) {
+                        const double th = th_off + (2.0 * kPi * static_cast<double>(it)) / static_cast<double>(n_th);
+                        const double cth = std::cos(th), sth = std::sin(th);
+                        const double R_cyl = R_maj + ((ir == 0) ? 0.0 : (s_mid * cth));
+                        const double z = (ir == 0) ? 0.0 : (s_mid * sth);
+                        const Vec3 loc{R_cyl * cphi, R_cyl * sphi, z};
+                        const Vec3 n_out = (ir == 0) ? Vec3{cphi, sphi, 0.0} : Vec3{cth * cphi, cth * sphi, sth};
+                        const double dV_cell = area_per * (R_cyl * dphi);
+                        const double mp_sim = rho_sim * dV_cell;
+                        total_m_sim += mp_sim;
+                        cells.push_back({loc, n_out, mp_sim, rho_sim,
+                                         u_si / cloud.units.energy_j_kg, eos.temperature,
+                                         eos.pressure / cloud.units.pressure_pa, s_frac});
+                    }
+                }
+            }
+
+            // 3) Compute exact inward radial self-gravity g_R(R_maj, 0) via 96-point ring quadrature
+            //    over 5 cross-section filaments so centrifugal force balances inward gravity cleanly!
+            const double soft_torus = 0.55 * r_min;
+            const double eps_t2 = soft_torus * soft_torus;
+            constexpr int kQuad = 96;
+            double g_inward = 0.0;
+            const double dm_seg = total_m_sim / static_cast<double>(kQuad * 5);
+            const double fil_r[5] = {0.0, 0.55 * r_min, 0.55 * r_min, 0.55 * r_min, 0.55 * r_min};
+            const double fil_a[5] = {0.0, 0.0, 0.5 * kPi, kPi, 1.5 * kPi};
+            for (int f = 0; f < 5; ++f) {
+                const double rf = R_maj + fil_r[f] * std::cos(fil_a[f]);
+                const double zf = fil_r[f] * std::sin(fil_a[f]);
+                for (int k = 0; k < kQuad; ++k) {
+                    const double ang = (2.0 * kPi * (k + 0.5)) / static_cast<double>(kQuad);
+                    const double dx_q = R_maj - rf * std::cos(ang);
+                    const double dy_q = -rf * std::sin(ang);
+                    const double r2 = dx_q * dx_q + dy_q * dy_q + zf * zf + eps_t2;
+                    g_inward += dm_seg * dx_q / (r2 * std::sqrt(r2));
+                }
+            }
+            const double omega_eq = (body.spin_rad_s > 0.0)
+                ? (body.spin_rad_s * cloud.units.time_s)
+                : std::sqrt(std::max(0.0, g_inward) / R_maj);
+
+            const double h_sim = 1.35 * dx;
+            for (const auto& c : cells) {
+                const Vec3 v_rot{-omega_eq * c.loc.y, omega_eq * c.loc.x, 0.0};
+                push(pos0_sim + c.loc, vel0_sim + v_rot, c.mp, h_sim,
+                     c.rho_sim, c.u_sim, c.temp, c.p_sim,
+                     mat, bi, (c.shell > 0.78), c.n_out, body.texture, c.shell);
+            }
+        } else if (body.kind == BodyKind::Planet || body.kind == BodyKind::Star) {
             const double R_sim = body.radius_m / cloud.units.length_m;
             const double M_sim = body.mass_kg / cloud.units.mass_kg;
             const double mp_sim = M_sim / static_cast<double>(N);
-            const auto prof = solve_planet_profile(body);
+            const auto prof = (body.kind == BodyKind::Star)
+                ? solve_polytrope_profile(body)
+                : solve_planet_profile(body);
 
             // Distribute N equal-mass particles across concentric Fibonacci shells
             // Number of shells S ~ (3N / (4*pi))^(1/3)
@@ -688,6 +1381,65 @@ ParticleCloud build_particle_cloud(const SceneSetup& setup, std::uint64_t seed) 
                          rho_sim, u_sim, eos.temperature, p_sim,
                          mat, bi, is_surface, dir, body.texture, r_frac);
                 }
+            }
+        } else if (body.kind == BodyKind::AccretionDisk && body.texture == PlanetTextureId::RocheStar) {
+            // Stellar companion core (B0.5 V star, visible non-hydro sink) + optically thick CHARA-scale accretion torus
+            const double R_star = std::max(0.12, body.radius_m / cloud.units.length_m);
+            const double r_in  = 1.32 * R_star;
+            const double r_out = 4.10 * R_star;
+            const double central_m = std::max(0.05, body.mass_kg / cloud.units.mass_kg);
+            const double disk_total_m = 0.018 * central_m;
+            const double mp_sim = disk_total_m / static_cast<double>(N - 1);
+            const double sink_h = R_star * 1.45;
+            const double sink_eps = std::max(1e-4, setup.softening_scale * sink_h);
+
+            // Particle 0: visible hot B0.5 V companion core (flags = 8u: non-hydro gravitating core, rendered as star!)
+            {
+                const auto pid = static_cast<std::uint32_t>(cloud.pos_mass.size());
+                cloud.pos_mass.push_back({static_cast<float>(pos0_sim.x), static_cast<float>(pos0_sim.y),
+                                          static_cast<float>(pos0_sim.z), static_cast<float>(central_m)});
+                cloud.vel_h.push_back({static_cast<float>(vel0_sim.x), static_cast<float>(vel0_sim.y),
+                                       static_cast<float>(vel0_sim.z), static_cast<float>(sink_h)});
+                cloud.thermo.push_back({1.0f, static_cast<float>(body.surface_temp_K * 2.07e4 / cloud.units.energy_j_kg),
+                                        static_cast<float>(body.surface_temp_K), -1.0f});
+                cloud.mat_flags.push_back({static_cast<std::uint32_t>(MaterialId::IdealGas), bi, 8u, pid});
+                cloud.visual.push_back({0.0f, 0.0f, 1.0f,
+                    static_cast<float>(static_cast<std::uint32_t>(PlanetTextureId::RocheStar)) + 0.99f});
+            }
+
+            // Thick Keplerian accretion disk / torus around companion (H/R ~ 0.16, spiral shock density waves)
+            struct DiskPart { Vec3 p, v; double h, rho, u, temp, pres, r_frac; };
+            std::vector<DiskPart> dp;
+            dp.reserve(N - 1);
+            Vec3 com_v{};
+            const double area_per_p = (kPi * (r_out * r_out - r_in * r_in)) / std::max(64.0, static_cast<double>(N - 1));
+            const double h_base = std::clamp(std::sqrt(area_per_p) * 1.65, 0.04, 0.35);
+            for (std::uint32_t i = 1; i < N; ++i) {
+                const double t_u = u01(rng);
+                const double r = r_in + (r_out - r_in) * std::pow(t_u, 0.85);
+                const double phi_u = 2.0 * kPi * u01(rng);
+                const double spiral = 2.4 * std::log(r / r_in);
+                const double phi = phi_u - 0.18 * std::sin(2.0 * (phi_u - spiral));
+                const double z_sigma = 0.15 * r * (0.75 + 0.35 * ((r - r_in) / (r_out - r_in)));
+                const double z = std::clamp(n01(rng) * z_sigma, -2.6 * z_sigma, 2.6 * z_sigma);
+                Vec3 local{r * std::cos(phi), r * std::sin(phi), z};
+                const double v_kep = std::sqrt(central_m / std::hypot(r, sink_eps));
+                Vec3 v_local{-v_kep * std::sin(phi), v_kep * std::cos(phi), n01(rng) * 0.025 * v_kep};
+                com_v += v_local;
+
+                const double r_frac = std::clamp((r - r_in) / (r_out - r_in), 0.0, 0.98);
+                const double temp_K = std::max(8500.0, 26000.0 * std::pow(r_in / r, 0.65));
+                const double u_si = temp_K * 2.07e4;
+                const double u_sim = std::max(1e-4, u_si / cloud.units.energy_j_kg);
+                const double rho_sim = std::max(1e-5, disk_total_m / (2.0 * kPi * r * (r_out - r_in) * (2.5 * z_sigma)));
+                const double p_sim = (2.0 / 3.0) * rho_sim * u_sim;
+                dp.push_back({local, v_local, h_base * (0.85 + 0.45 * r_frac), rho_sim, u_sim, temp_K, p_sim, r_frac});
+            }
+            if (!dp.empty()) com_v = com_v / static_cast<double>(dp.size());
+            for (const auto& d : dp) {
+                push(pos0_sim + d.p, vel0_sim + (d.v - com_v), mp_sim, d.h,
+                     d.rho, d.u, d.temp, d.pres,
+                     MaterialId::IdealGas, bi, true, d.p.normalized(), PlanetTextureId::RocheStar, d.r_frac);
             }
         } else if (body.kind == BodyKind::AccretionDisk) {
             // Central Kerr Black Hole sink (R_s = 0.55 sim units -> ISCO ~ 1.65 sim units)

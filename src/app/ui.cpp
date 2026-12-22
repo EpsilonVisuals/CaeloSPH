@@ -315,11 +315,12 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
             i18n::tr_preset(DemoPreset::TheiaTillotson),
             i18n::tr_preset(DemoPreset::AccretionDisk),
             i18n::tr_preset(DemoPreset::GalaxyMerger),
+            i18n::tr_preset(DemoPreset::BetaLyrae),
             i18n::tr_preset(DemoPreset::EmptySandbox)
         };
         int cur_p = static_cast<int>(ui.active_preset);
-        ImGui::SetNextItemWidth(258.0f);
-        if (ImGui::Combo("##scenario", &cur_p, presets, 6)) {
+        ImGui::SetNextItemWidth(268.0f);
+        if (ImGui::Combo("##scenario", &cur_p, presets, 7)) {
             ui.active_preset = static_cast<DemoPreset>(cur_p);
             ui.load_preset_requested = true;
         }
@@ -350,9 +351,15 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
             draw_shadow_text(fg, ui_f, ui_sz, ImVec2(x, y), IM_COL32(238, 246, 254, 240), title_line);
             y += 22.0f;
             char line1[160]{};
-            std::snprintf(line1, sizeof(line1), "R %.3f R_e | M %.4f M_e | %s",
-                b.radius_m / kEarthRadius_m, b.mass_kg / kEarthMass_kg,
-                b.differentiated ? tr(Key::DifferentiatedShort) : tr(Key::MonolithicShort));
+            const bool is_stellar = (b.kind == BodyKind::Star || b.texture == PlanetTextureId::RocheStar);
+            if (is_stellar) {
+                std::snprintf(line1, sizeof(line1), "R %.2f R_sun | M %.2f M_sun | T %.0f K",
+                    b.radius_m / kSolarRadius_m, b.mass_kg / kSolarMass_kg, b.surface_temp_K);
+            } else {
+                std::snprintf(line1, sizeof(line1), "R %.3f R_e | M %.4f M_e | %s",
+                    b.radius_m / kEarthRadius_m, b.mass_kg / kEarthMass_kg,
+                    b.differentiated ? tr(Key::DifferentiatedShort) : tr(Key::MonolithicShort));
+            }
             draw_shadow_text(fg, mono_f, mono_sz, ImVec2(x, y), IM_COL32(175, 196, 216, 220), line1);
             y += 20.0f;
         } else if (ui.setup.bodies.empty()) {
@@ -589,13 +596,16 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
     if (ui.drawer == ActiveDrawer::Catalog) {
         struct CardDef { Key title; Key sub; const char* id; ImVec4 accent; };
         const CardDef cards[] = {
-            {Key::BodyEarth,   Key::BodyEarthSub,   "Earth",    {0.22f, 0.56f, 0.88f, 0.95f}},
-            {Key::BodyMercury, Key::BodyMercurySub, "Mercury",  {0.62f, 0.60f, 0.58f, 0.95f}},
-            {Key::BodyMars,    Key::BodyMarsSub,    "Mars",     {0.82f, 0.42f, 0.25f, 0.95f}},
-            {Key::BodyMoon,    Key::BodyMoonSub,    "Moon",     {0.72f, 0.74f, 0.78f, 0.95f}},
-            {Key::BodyJovian,  Key::BodyJovianSub,  "GasGiant", {0.85f, 0.66f, 0.46f, 0.95f}},
+            {Key::BodyEarth,       Key::BodyEarthSub,       "Earth",       {0.22f, 0.56f, 0.88f, 0.95f}},
+            {Key::BodyMercury,     Key::BodyMercurySub,     "Mercury",     {0.62f, 0.60f, 0.58f, 0.95f}},
+            {Key::BodyMars,        Key::BodyMarsSub,        "Mars",        {0.82f, 0.42f, 0.25f, 0.95f}},
+            {Key::BodyMoon,        Key::BodyMoonSub,        "Moon",        {0.72f, 0.74f, 0.78f, 0.95f}},
+            {Key::BodyJovian,      Key::BodyJovianSub,      "GasGiant",    {0.85f, 0.66f, 0.46f, 0.95f}},
+            {Key::BodyGoldNugget,  Key::BodyGoldNuggetSub,  "GoldNugget",  {0.96f, 0.78f, 0.24f, 0.98f}},
+            {Key::BodyDonutPlanet, Key::BodyDonutPlanetSub, "DonutPlanet", {0.22f, 0.80f, 0.64f, 0.98f}},
+            {Key::BodyCubeEarth,   Key::BodyCubeEarthSub,   "CubeEarth",   {0.34f, 0.64f, 0.96f, 0.98f}},
         };
-        ui.catalog_selected_idx = std::clamp(ui.catalog_selected_idx, 0, 4);
+        ui.catalog_selected_idx = std::clamp(ui.catalog_selected_idx, 0, 7);
         const auto& sel_card = cards[ui.catalog_selected_idx];
         const BodySpec sel_template = make_catalog_body(sel_card.id);
         const double len_unit = std::max(1.0, solver.units().length_m);
@@ -732,15 +742,42 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
                         fg->AddCircle(ground_px, 5.0f, ring_col, 16, 1.4f);
                     }
                 }
-                // Placement crosshair ring on the body's XY plane
-                draw_projected_circle_3d(fg, camera, W, H, preview_sim, {1, 0, 0}, {0, 1, 0},
-                    body_r_sim * 1.25, ring_col, 1.3f, 36, false);
-
-                // 3D Ghost Sphere (filled silhouette + 2 orthogonal great circles)
-                fg->AddCircleFilled(center_px, r_px, fill_col, 40);
-                fg->AddCircle(center_px, r_px, wire_col, 40, 2.0f);
-                draw_projected_circle_3d(fg, camera, W, H, preview_sim, {1, 0, 0}, {0, 1, 0}, body_r_sim, wire_col, 1.2f, 32, false);
-                draw_projected_circle_3d(fg, camera, W, H, preview_sim, {1, 0, 0}, {0, 0, 1}, body_r_sim, (accent_col & 0x00FFFFFFu) | (130u << 24), 1.1f, 32, false);
+                // 3D Shape-Aware Ghost Preview (Torus rings, 3D Cube wireframe, or Sphere/Nugget)
+                if (sel_template.shape == BodyShape::Torus) {
+                    const double r_min = body_r_sim * sel_template.torus_minor_ratio;
+                    draw_projected_circle_3d(fg, camera, W, H, preview_sim, {1, 0, 0}, {0, 1, 0}, body_r_sim + r_min, wire_col, 2.0f, 48, false);
+                    draw_projected_circle_3d(fg, camera, W, H, preview_sim, {1, 0, 0}, {0, 1, 0}, std::max(0.05, body_r_sim - r_min), wire_col, 1.8f, 40, false);
+                    draw_projected_circle_3d(fg, camera, W, H, preview_sim, {1, 0, 0}, {0, 1, 0}, body_r_sim, (accent_col & 0x00FFFFFFu) | (150u << 24), 1.3f, 48, true);
+                    draw_projected_circle_3d(fg, camera, W, H, preview_sim + Vec3{0, 0, r_min}, {1, 0, 0}, {0, 1, 0}, body_r_sim, (accent_col & 0x00FFFFFFu) | (120u << 24), 1.1f, 36, false);
+                    draw_projected_circle_3d(fg, camera, W, H, preview_sim - Vec3{0, 0, r_min}, {1, 0, 0}, {0, 1, 0}, body_r_sim, (accent_col & 0x00FFFFFFu) | (120u << 24), 1.1f, 36, false);
+                } else if (sel_template.shape == BodyShape::Cube) {
+                    const double L = body_r_sim * std::cbrt(kPi / 6.0);
+                    ImVec2 cv[8]{};
+                    bool ok[8]{};
+                    for (int ci = 0; ci < 8; ++ci) {
+                        const Vec3 corner{
+                            preview_sim.x + ((ci & 1) ? L : -L),
+                            preview_sim.y + ((ci & 2) ? L : -L),
+                            preview_sim.z + ((ci & 4) ? L : -L)
+                        };
+                        ok[ci] = project_world_to_screen(camera, corner, W, H, cv[ci]);
+                    }
+                    const int edges[12][2] = {
+                        {0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7}
+                    };
+                    for (int ei = 0; ei < 12; ++ei) {
+                        const int a = edges[ei][0], b = edges[ei][1];
+                        if (ok[a] && ok[b]) fg->AddLine(cv[a], cv[b], wire_col, 2.0f);
+                    }
+                } else {
+                    // Placement crosshair ring + 3D Ghost Sphere (filled silhouette + 2 orthogonal great circles)
+                    draw_projected_circle_3d(fg, camera, W, H, preview_sim, {1, 0, 0}, {0, 1, 0},
+                        body_r_sim * 1.25, ring_col, 1.3f, 36, false);
+                    fg->AddCircleFilled(center_px, r_px, fill_col, 40);
+                    fg->AddCircle(center_px, r_px, wire_col, 40, 2.0f);
+                    draw_projected_circle_3d(fg, camera, W, H, preview_sim, {1, 0, 0}, {0, 1, 0}, body_r_sim, wire_col, 1.2f, 32, false);
+                    draw_projected_circle_3d(fg, camera, W, H, preview_sim, {1, 0, 0}, {0, 0, 1}, body_r_sim, (accent_col & 0x00FFFFFFu) | (130u << 24), 1.1f, 32, false);
+                }
 
                 // Velocity arrow preview
                 const double speed_kms = preview_vel_m_s.length() * 1e-3;
@@ -795,9 +832,7 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
         ImGui::SetNextWindowBgAlpha(0.91f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14.0f);
         if (ImGui::Begin(tr(Key::CatalogTitle), nullptr, card_flags | ImGuiWindowFlags_AlwaysAutoResize)) {
-            const float card_w = (tray_w - 24.0f - 4.0f * 8.0f) / 5.0f;
-            for (int i = 0; i < 5; ++i) {
-                if (i > 0) ImGui::SameLine(0.0f, 8.0f);
+            auto draw_cat_card = [&](int i, float w_card) {
                 const bool selected = (ui.catalog_selected_idx == i);
                 const float mul = selected ? 0.52f : 0.24f;
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(cards[i].accent.x * mul, cards[i].accent.y * mul, cards[i].accent.z * mul, selected ? 0.96f : 0.84f));
@@ -807,11 +842,30 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, selected ? 2.0f : 1.0f);
                 char btn[128]{};
                 std::snprintf(btn, sizeof(btn), "%s\n%s##cat%d", tr(cards[i].title), tr(cards[i].sub), i);
-                if (ImGui::Button(btn, ImVec2(card_w, 54.0f))) {
+                if (ImGui::Button(btn, ImVec2(w_card, 50.0f))) {
                     ui.catalog_selected_idx = i;
                 }
                 ImGui::PopStyleVar(2);
                 ImGui::PopStyleColor(3);
+            };
+
+            // Row 1A: 5 Standard Solar-System & Jovian Templates
+            const float card_w5 = (tray_w - 24.0f - 4.0f * 8.0f) / 5.0f;
+            for (int i = 0; i < 5; ++i) {
+                if (i > 0) ImGui::SameLine(0.0f, 8.0f);
+                draw_cat_card(i, card_w5);
+            }
+
+            // Row 1B: 3 Physically Realizable Exotic Sandbox Templates (Gold Nugget | Donut Planet | Cube Earth)
+            ImGui::Spacing();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.34f, 0.95f), "%s", tr(Key::CatalogExoticLabel));
+            ImGui::SameLine(0.0f, 10.0f);
+            const float avail_exotic = std::max(240.0f, ImGui::GetContentRegionAvail().x);
+            const float card_w3 = (avail_exotic - 2.0f * 8.0f) / 3.0f;
+            for (int i = 5; i < 8; ++i) {
+                if (i > 5) ImGui::SameLine(0.0f, 8.0f);
+                draw_cat_card(i, card_w3);
             }
 
             ImGui::Spacing();
@@ -949,16 +1003,21 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
                 auto& body = ui.setup.bodies[ui.selected_body];
 
                 if (ImGui::CollapsingHeader(tr(Key::SecStructure), ImGuiTreeNodeFlags_DefaultOpen)) {
+                    const bool is_stellar = (body.kind == BodyKind::Star || body.texture == PlanetTextureId::RocheStar);
+                    const double r_unit = is_stellar ? kSolarRadius_m : kEarthRadius_m;
+                    const double m_unit = is_stellar ? kSolarMass_kg : kEarthMass_kg;
                     ImGui::PushFont(mono_f);
-                    float r_re = static_cast<float>(body.radius_m / kEarthRadius_m);
-                    if (ImGui::DragFloat(tr(Key::RadiusRe), &r_re, 0.01f, 0.1f, 8.0f, "%.5f")) {
-                        body.radius_m = static_cast<double>(r_re) * kEarthRadius_m;
+                    float r_val = static_cast<float>(body.radius_m / r_unit);
+                    const char* r_lbl = is_stellar ? (zh ? "半径 (R_sun)" : "Radius (R_sun)") : tr(Key::RadiusRe);
+                    if (ImGui::DragFloat(r_lbl, &r_val, is_stellar ? 0.1f : 0.01f, 0.1f, is_stellar ? 100.0f : 8.0f, is_stellar ? "%.2f" : "%.5f")) {
+                        body.radius_m = static_cast<double>(r_val) * r_unit;
                         ui.setup.impact_target.active = false;
                         dirty = true;
                     }
-                    float m_me = static_cast<float>(body.mass_kg / kEarthMass_kg);
-                    if (ImGui::DragFloat(tr(Key::MassMe), &m_me, 0.01f, 0.005f, 50.0f, "%.5f")) {
-                        body.mass_kg = static_cast<double>(m_me) * kEarthMass_kg;
+                    float m_val = static_cast<float>(body.mass_kg / m_unit);
+                    const char* m_lbl = is_stellar ? (zh ? "质量 (M_sun)" : "Mass (M_sun)") : tr(Key::MassMe);
+                    if (ImGui::DragFloat(m_lbl, &m_val, is_stellar ? 0.05f : 0.01f, 0.005f, is_stellar ? 120.0f : 50.0f, is_stellar ? "%.3f" : "%.5f")) {
+                        body.mass_kg = static_cast<double>(m_val) * m_unit;
                         ui.setup.impact_target.active = false;
                         dirty = true;
                     }
@@ -973,20 +1032,21 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
                         }
                         ImGui::PopFont();
                     }
-                    const char* mats[] = {tr(Key::MatSilicate), tr(Key::MatIron), tr(Key::MatIce), tr(Key::MatIdealGas)};
+                    const char* mats[] = {tr(Key::MatSilicate), tr(Key::MatIron), tr(Key::MatIce), tr(Key::MatIdealGas), tr(Key::MatGold)};
                     int mid = static_cast<int>(body.mantle_material);
-                    if (ImGui::Combo(tr(Key::Material), &mid, mats, 4)) {
+                    if (ImGui::Combo(tr(Key::Material), &mid, mats, 5)) {
                         body.mantle_material = static_cast<MaterialId>(mid); dirty = true;
                     }
 
                     ImGui::PushFont(mono_f);
+                    const char* pos_lbl = is_stellar ? (zh ? "位置 (R_sun)" : "Position (R_sun)") : tr(Key::PositionRe);
                     float pos[3] = {
-                        static_cast<float>(body.position_m.x / kEarthRadius_m),
-                        static_cast<float>(body.position_m.y / kEarthRadius_m),
-                        static_cast<float>(body.position_m.z / kEarthRadius_m)
+                        static_cast<float>(body.position_m.x / r_unit),
+                        static_cast<float>(body.position_m.y / r_unit),
+                        static_cast<float>(body.position_m.z / r_unit)
                     };
-                    if (ImGui::DragFloat3(tr(Key::PositionRe), pos, 0.02f, -20.0f, 20.0f, "%.3f")) {
-                        body.position_m = {pos[0] * kEarthRadius_m, pos[1] * kEarthRadius_m, pos[2] * kEarthRadius_m};
+                    if (ImGui::DragFloat3(pos_lbl, pos, is_stellar ? 0.25f : 0.02f, is_stellar ? -200.0f : -20.0f, is_stellar ? 200.0f : 20.0f, "%.2f")) {
+                        body.position_m = {pos[0] * r_unit, pos[1] * r_unit, pos[2] * r_unit};
                         ui.setup.impact_target.active = false;
                         dirty = true;
                     }
@@ -995,7 +1055,7 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
                         static_cast<float>(body.velocity_m_s.y * 1e-3),
                         static_cast<float>(body.velocity_m_s.z * 1e-3)
                     };
-                    if (ImGui::DragFloat3(tr(Key::VelocityKms), vel, 0.05f, -40.0f, 40.0f, "%.3f")) {
+                    if (ImGui::DragFloat3(tr(Key::VelocityKms), vel, is_stellar ? 0.5f : 0.05f, is_stellar ? -600.0f : -40.0f, is_stellar ? 600.0f : 40.0f, "%.2f")) {
                         body.velocity_m_s = {vel[0] * 1e3, vel[1] * 1e3, vel[2] * 1e3};
                         ui.setup.impact_target.active = false;
                         dirty = true;

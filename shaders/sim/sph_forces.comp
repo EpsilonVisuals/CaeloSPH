@@ -42,7 +42,7 @@ void main() {
     vec3  pi   = pmi.xyz;
     vec3  vi   = vhi.xyz;
     float hi   = vhi.w;
-    float rhoi = max(thi.x, 1e-6);
+    float rhoi = max(thi.x, 1e-9);
     float ui   = thi.y;
     float Pi   = thi.w;
     float fi   = auxi.x;
@@ -113,7 +113,7 @@ void main() {
                             if (r2 > 1e-12 && r2 < r_cut * r_cut) {
                                 float r = sqrt(r2);
                                 vec2 auxj = s_leaf_aux[sg][k];
-                                float rhoj = max(thj.x, 1e-6);
+                                float rhoj = max(thj.x, 1e-9);
                                 float uj   = thj.y;
                                 float fj   = auxj.x;
                                 float csj  = auxj.y;
@@ -139,8 +139,8 @@ void main() {
                                 a_hydro -= pmj.w * factor * grad_w;
                                 dudt    += 0.5 * pmj.w * factor * dot(vij, grad_w);
 
-                                float v_sig_u = sqrt(abs(Pi - Pj) / max(0.5 * (rhoi + rhoj), 1e-6));
-                                float q_cond = 0.01 * v_sig_u * (ui - uj) / max(0.5 * (rhoi + rhoj), 1e-6);
+                                float v_sig_u = sqrt(abs(Pi - Pj) / max(0.5 * (rhoi + rhoj), 1e-9));
+                                float q_cond = 0.01 * v_sig_u * (ui - uj) / max(0.5 * (rhoi + rhoj), 1e-9);
                                 dudt += pmj.w * q_cond * (gw * r);
                             }
                         }

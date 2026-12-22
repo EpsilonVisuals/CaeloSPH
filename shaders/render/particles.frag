@@ -67,6 +67,10 @@ vec3 viridis(float t) {
 }
 
 vec3 sample_planet_albedo(uint tex_id, vec3 udir, float shell_frac, uint mat_id) {
+    if (mat_id == 4u) {
+        float g = fbm(normalize(udir + vec3(1e-5)) * 5.0 + vec3(2.1, 4.7, 1.3));
+        return mix(vec3(0.78, 0.56, 0.14), vec3(1.00, 0.85, 0.34), g);
+    }
     if (shell_frac < 0.80) {
         if (mat_id == 1u) return vec3(0.50, 0.46, 0.44);
         return vec3(0.34, 0.27, 0.23);
@@ -103,6 +107,21 @@ vec3 sample_planet_albedo(uint tex_id, vec3 udir, float shell_frac, uint mat_id)
     return blackbody(v_phys.x);
 }
 
+// Calibrated B-star / accretion-disk plasma blackbody:
+//   ~7,500-9,000 K (visible outer disk rim) -> warm golden-white
+//   ~13,300-14,300 K (Beta Lyr Aa2 B6-8 II Donor) -> crisp luminous ice blue-white
+//   ~25,000-30,000 K+ (B0.5 V Gainer, inner disk rim, L1 Hot Spot) -> intense sapphire-blue white
+vec3 stellar_blackbody(float kelvin) {
+    float lt = clamp((log(max(kelvin, 5000.0)) / log(10.0) - 3.82) / 0.76, 0.0, 1.0);
+    vec3 c0 = vec3(1.00, 0.76, 0.46); // ~6,600-8,000 K warm amber-white outer disk rim
+    vec3 c1 = vec3(0.96, 0.96, 1.00); // ~10,500 K neutral white transition
+    vec3 c2 = vec3(0.74, 0.87, 1.00); // ~14,000 K B6-8 II Donor photosphere
+    vec3 c3 = vec3(0.46, 0.74, 1.00); // ~30,000+ K B0.5 V Gainer, inner disk & Hot Spot
+    if (lt < 0.25) return mix(c0, c1, lt / 0.25);
+    if (lt < 0.56) return mix(c1, c2, (lt - 0.25) / 0.31);
+    return mix(c2, c3, (lt - 0.56) / 0.44);
+}
+
 void main() {
     float r2 = dot(v_uv, v_uv);
     if (r2 > 1.0) discard;
@@ -122,7 +141,27 @@ void main() {
     if (pass_mode == 1u) {
         float gaussian = exp(-r2 * 4.8) * pow(1.0 - r2, 1.5);
         vec3 col;
-        if (tex_id >= 5u) {
+        if (tex_id == 6u) {
+            if (fade > 1.5) {
+                // Blazing hot B0.5 V companion core: limb-darkened photosphere + soft blue corona
+                float core_r = sqrt(r2);
+                float disk = smoothstep(0.62, 0.42, core_r);
+                float mu = sqrt(max(0.0, 1.0 - min(1.0, (core_r / 0.56) * (core_r / 0.56))));
+                float limb_dark = 0.45 + 0.55 * pow(mu, 0.55);
+                float corona = exp(-r2 * 5.2) * pow(1.0 - r2, 1.4);
+                vec3 b_col = vec3(0.62, 0.82, 1.00);
+                vec3 hdr = (vec3(0.92, 0.97, 1.00) * disk * limb_dark * 2.4 + b_col * corona * 1.15) * exposure;
+                out_color = vec4(hdr / (vec3(1.0) + hdr * 0.25), clamp(disk + corona, 0.0, 1.0));
+                return;
+            }
+            col = (mode == 2u) ? viridis(speed / 1.4)
+                : (mode == 3u) ? viridis((log(max(density, 1e-5)) + 6.0) / 6.0)
+                : stellar_blackbody(temp_K);
+            // Smooth volumetric stellar glow: keeps dense donor interior rich blue-white while L1 bridge & hot spot shine!
+            float gain = (shell < 0.60) ? 0.16 : 0.30;
+            vec3 hdr = col * gaussian * fade * exposure * gain;
+            out_color = vec4(hdr / (vec3(1.0) + hdr * 0.55), gaussian * 0.72);
+        } else if (tex_id >= 5u) {
             col = (mode == 2u) ? viridis(speed / 1.8)
                 : (mode == 3u) ? viridis((log(max(density, 1e-4)) + 5.0) / 6.0)
                 : blackbody(temp_K);
@@ -164,6 +203,7 @@ void main() {
         if (mat_id == 0u)      albedo = vec3(0.38, 0.82, 0.92);
         else if (mat_id == 1u) albedo = vec3(0.95, 0.65, 0.30);
         else if (mat_id == 2u) albedo = vec3(0.78, 0.92, 1.00);
+        else if (mat_id == 4u) albedo = vec3(0.98, 0.80, 0.22);
         else                   albedo = vec3(0.88, 0.68, 0.98);
     }
 

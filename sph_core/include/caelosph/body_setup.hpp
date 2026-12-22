@@ -11,24 +11,35 @@ enum class BodyKind : std::uint32_t {
     Planet = 0,
     AccretionDisk = 1,
     Galaxy = 2,
+    Star = 3,
 };
 
 enum class PlanetTextureId : std::uint32_t {
-    Earth    = 0,
-    Mercury  = 1,
-    Mars     = 2,
-    Moon     = 3,
-    GasGiant = 4,
-    Star     = 5,
+    Earth     = 0,
+    Mercury   = 1,
+    Mars      = 2,
+    Moon      = 3,
+    GasGiant  = 4,
+    Star      = 5,
+    RocheStar = 6, // Volumetric glowing stellar plasma + L1 stream + B-star core
+};
+
+enum class BodyShape : std::uint32_t {
+    Sphere     = 0, // Standard spherical planet / star
+    GoldNugget = 1, // Irregular 3D FBM-sculpted planetary gold nugget
+    Torus      = 2, // Centrifugally balanced toroidal ("Donut") planet
+    Cube       = 3, // Cube-shaped planet (collapses under self-gravity)
 };
 
 struct BodySpec {
     std::string name{"Earth"};
     BodyKind kind{BodyKind::Planet};
+    BodyShape shape{BodyShape::Sphere};
     PlanetTextureId texture{PlanetTextureId::Earth};
 
     // Geometry & physical parameters in SI units
     double radius_m{kEarthRadius_m};
+    double torus_minor_ratio{0.28};     // For BodyShape::Torus: r_minor / R_major
     double mass_kg{kEarthMass_kg};
     bool differentiated{true};          // Iron core + Silicate mantle
     double core_mass_fraction{0.32};    // Earth ~ 0.32, Mercury ~ 0.65
@@ -85,5 +96,6 @@ SceneSetup make_theia_moon_forming_scene(std::uint32_t total_particles = 60000);
 SceneSetup make_theia_tillotson_scene(std::uint32_t total_particles = 60000);
 SceneSetup make_accretion_disk_scene(std::uint32_t total_particles = 40000);
 SceneSetup make_galaxy_merger_scene(std::uint32_t total_particles = 40000);
+SceneSetup make_beta_lyrae_scene(std::uint32_t total_particles = 40000);
 
 } // namespace caelosph

@@ -31,9 +31,10 @@ const vec2 kQuad[6] = vec2[](
 
 // Reference solid density in Earth-normalized units (rho_ref = 23098 kg/m^3)
 float ref_solid_rho_norm(uint mat_id) {
-    if (mat_id == 1u) return 7800.0 / 23098.0; // Iron
-    if (mat_id == 2u) return  917.0 / 23098.0; // Ice
-    return 2700.0 / 23098.0;                   // Silicate
+    if (mat_id == 1u) return  7800.0 / 23098.0; // Iron
+    if (mat_id == 2u) return   917.0 / 23098.0; // Ice
+    if (mat_id == 4u) return 19300.0 / 23098.0; // Gold (Au)
+    return 2700.0 / 23098.0;                    // Silicate
 }
 
 void main() {
@@ -82,7 +83,18 @@ void main() {
     float radius = 0.04;
     float plume_fade = 1.0;
 
-    if (tex_id >= 5u) {
+    if (tex_id == 6u) {
+        // Roche-lobe interacting star & luminous plasma stream:
+        // Visible B0.5 V companion core (flags & 8u) renders at physical stellar radius (~5.99 R_sun = 0.395 sim);
+        // SPH plasma particles (donor teardrop, L1 stream, thick disk) scale smoothly with h.
+        if ((mf.z & 8u) != 0u) {
+            radius = h * 1.95 * pc.cam_pos_size.w;
+            plume_fade = 2.0; // Sentinel > 1.5 tells fragment shader to render limb-darkened B0.5 V star!
+        } else {
+            radius = clamp(h * 0.78, 0.035, 0.24) * pc.cam_pos_size.w;
+            plume_fade = clamp(0.12 / max(radius, 0.045), 0.28, 1.0);
+        }
+    } else if (tex_id >= 5u) {
         // Accretion disk / galaxy luminous particles: clamp max size so sparse outer stars stay crisp
         radius = min(h * 0.55, 0.22) * pc.cam_pos_size.w;
     } else {

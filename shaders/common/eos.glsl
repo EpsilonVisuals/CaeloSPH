@@ -65,9 +65,10 @@ vec3 evaluate_eos_gpu(uint mat_id, float rho_norm, float u_norm,
     float u_si = max(u_norm * u_scale_si, 1e2);
 
     if (mat_id == 3u) {
-        // Ideal gas gamma = 5/3
-        float p_si = (2.0 / 3.0) * rho_si * u_si;
-        float cs_si = sqrt(max(1.0, (5.0 / 3.0) * p_si / rho_si));
+        // Ideal gas gamma = 5/3 (supports low-density circumstellar disks & L1 streams down to 1e-10 kg/m^3)
+        float rho_gas = max(rho_norm * rho_scale_si, 1e-10);
+        float p_si = (2.0 / 3.0) * rho_gas * u_si;
+        float cs_si = sqrt(max(1.0, (5.0 / 3.0) * p_si / rho_gas));
         float temp_K = max(50.0, u_si / 2.07e4);
         return vec3(p_si / p_scale_si, cs_si / v_scale_si, temp_K);
     }
@@ -93,6 +94,11 @@ vec3 evaluate_eos_gpu(uint mat_id, float rho_norm, float u_norm,
         rho0 = 917.0; A = 9.47e9; B = 9.47e9; u0 = 1.0e7;
         a = 0.3; b = 0.1; alpha = 10.0; beta = 5.0;
         u_iv = 7.73e5; u_cv = 3.04e6; cv = 2100.0;
+    } else if (mat_id == 4u) {
+        // Pure Gold (Au): rho0 = 19,300 kg/m^3, K0 = 167 GPa, cv = 129 J/(kg*K)
+        rho0 = 19300.0; A = 1.67e11; B = 3.10e11; u0 = 1.95e6;
+        a = 0.5; b = 2.47; alpha = 5.0; beta = 5.0;
+        u_iv = 1.6e6; u_cv = 5.5e6; cv = 129.0;
     }
 
     float eta = rho_si / rho0;

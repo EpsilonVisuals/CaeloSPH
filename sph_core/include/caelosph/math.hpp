@@ -44,6 +44,7 @@ inline constexpr double kPi = 3.14159265358979323846;
 inline constexpr double kG_SI = 6.67430e-11;          // m^3 kg^-1 s^-2
 inline constexpr double kEarthRadius_m = 6.371e6;     // m
 inline constexpr double kEarthMass_kg = 5.9722e24;    // kg
+inline constexpr double kSolarRadius_m = 6.957e8;     // m (IAU nominal solar radius)
 inline constexpr double kSolarMass_kg = 1.98847e30;   // kg
 inline constexpr double kAU_m = 149597870700.0;       // m
 

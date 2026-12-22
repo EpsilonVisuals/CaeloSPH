@@ -23,7 +23,7 @@ int main(int argc, char** argv) {
             if(arg=="--particles")n=integer();
             else if(arg=="--steps")steps=integer();
             else if(arg=="--threads")threads=integer();
-            else if(arg=="--preset"){auto v=integer();if(v>4)throw std::invalid_argument("Invalid preset");preset=static_cast<int>(v);}
+            else if(arg=="--preset"){auto v=integer();if(v>5)throw std::invalid_argument("Invalid preset");preset=static_cast<int>(v);}
             else if(arg=="--theta")theta=std::stod(value());
             else if(arg=="--dt-sim")dt=std::stod(value());
             else if(arg=="--exact")exact=true;
@@ -31,7 +31,7 @@ int main(int argc, char** argv) {
             else if(arg=="--csv")csv=value();
             else if(arg=="--help"){
                 std::cout<<"CaeloSPH CPU solver\n"
-                    <<"--preset 0 Earth-Mercury | 1 Theia Hull | 2 Theia Tillotson | 3 disk | 4 galaxies\n"
+                    <<"--preset 0 Earth-Mercury | 1 Theia Hull | 2 Theia Tillotson | 3 disk | 4 galaxies | 5 Beta Lyrae\n"
                     <<"--particles N --steps N --threads N (0=auto) --theta B --exact\n"
                     <<"--fixed-h --dt-sim X (0=adaptive) --csv FILE (final state)\n";return 0;
             }else throw std::invalid_argument("Unknown option: "+arg);

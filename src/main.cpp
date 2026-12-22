@@ -35,6 +35,7 @@ int main(int argc, char** argv) {
     bool start_cpu = false;
     int start_cpu_threads = 0;
     bool start_bh_preset = false;
+    bool start_beta_lyrae = false;
     bool start_empty_preset = false;
     int max_frames = 0;
     int initial_k = 24;
@@ -49,6 +50,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--cpu") == 0) start_cpu = true;
         else if (std::strcmp(argv[i], "--cpu-threads") == 0 && i + 1 < argc) start_cpu_threads = std::clamp(std::atoi(argv[++i]), 0, 32);
         else if (std::strcmp(argv[i], "--preset-bh") == 0) start_bh_preset = true;
+        else if (std::strcmp(argv[i], "--preset-beta-lyrae") == 0) start_beta_lyrae = true;
         else if (std::strcmp(argv[i], "--preset-empty") == 0) start_empty_preset = true;
         else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) max_frames = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--particles-k") == 0 && i + 1 < argc) initial_k = std::atoi(argv[++i]);
@@ -278,6 +280,7 @@ int main(int argc, char** argv) {
         bool cpu_single_pending = false;
         ui.particle_budget_k = std::clamp(initial_k, 4, 200);
         if (start_bh_preset) ui.active_preset = DemoPreset::AccretionDisk;
+        if (start_beta_lyrae) ui.active_preset = DemoPreset::BetaLyrae;
         if (start_empty_preset) {
             ui.active_preset = DemoPreset::EmptySandbox;
             ui.selected_body = -1;
@@ -323,6 +326,10 @@ int main(int argc, char** argv) {
                 if (is_bh) {
                     camera.anchor = {0.0, 0.0, 0.0};
                     camera.offset = {0.0, -cloud.suggested_camera_distance, cloud.suggested_camera_distance * 0.22};
+                } else if (!ui.setup.bodies.empty() && ui.setup.bodies[0].kind == BodyKind::Star) {
+                    // Elevated orbital angle framing donor Roche lobe, L1 mass transfer stream, and companion disk
+                    camera.anchor = {0.0, 0.0, 0.0};
+                    camera.offset = {0.0, -cloud.suggested_camera_distance * 0.68, cloud.suggested_camera_distance * 0.72};
                 } else if (ui.setup.impact_target.active && ui.setup.impact_target.com_frame) {
                     // Canonical oblique Moon-forming impact: view from elevated orbital angle to see tidal arm & disk!
                     camera.anchor = {0.0, 0.0, 0.0};

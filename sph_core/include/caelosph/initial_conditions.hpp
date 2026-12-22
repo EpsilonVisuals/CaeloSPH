@@ -12,12 +12,15 @@ enum class DemoPreset : int {
     TheiaTillotson     = 2, // Ruiz-Bonilla et al. (2021) Tillotson EOS Canonical Impact
     AccretionDisk      = 3,
     GalaxyMerger       = 4,
-    EmptySandbox       = 5, // Blank orbital grid ready for +Catalog placement
+    BetaLyrae          = 5, // Beta Lyrae (Sheliak) real-data Roche-lobe overflow interacting binary
+    EmptySandbox       = 6, // Blank orbital grid ready for +Catalog placement
 };
 
 const char* preset_name(DemoPreset preset);
+UnitScale compute_scene_unit_scale(const SceneSetup& setup);
 SceneSetup make_preset_setup(DemoPreset preset, std::uint32_t total_particles);
-ParticleCloud build_particle_cloud(const SceneSetup& setup, std::uint64_t seed = 42);
+ParticleCloud build_particle_cloud(const SceneSetup& setup, std::uint64_t seed = 42,
+                                   const UnitScale* override_units = nullptr);
 ParticleCloud generate_demo_preset(DemoPreset preset, std::size_t target_particles, std::uint64_t seed = 42);
 
 } // namespace caelosph

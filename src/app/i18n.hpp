@@ -35,6 +35,7 @@ enum class Key {
     PresetTheiaTillotson,
     PresetAccretionDisk,
     PresetGalaxyMerger,
+    PresetBetaLyrae,
     PresetEmptySandbox,
 
     // Command Dock
@@ -77,6 +78,13 @@ enum class Key {
     BodyMoonSub,
     BodyJovian,
     BodyJovianSub,
+    CatalogExoticLabel,
+    BodyGoldNugget,
+    BodyGoldNuggetSub,
+    BodyDonutPlanet,
+    BodyDonutPlanetSub,
+    BodyCubeEarth,
+    BodyCubeEarthSub,
 
     // Bodies & Solver Drawer
     BodiesTitle,
@@ -90,6 +98,7 @@ enum class Key {
     MatIron,
     MatIce,
     MatIdealGas,
+    MatGold,
     PositionRe,
     VelocityKms,
     Particles,

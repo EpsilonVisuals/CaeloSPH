@@ -312,7 +312,16 @@ void main() {
     vec3 albedo = vec3(0.5);
 
     if (mode == 0u) {
-        if (shell < 0.78) {
+        if (mat_id == 4u) {
+            // Solid 24K metallic Gold (Au) with subtle hammered-ore micro-roughness grain
+            float grain = 0.85;
+            if (pc.flags_mode.z > 0.5) {
+                float u_tex = fract(atan(init_dir.y, init_dir.x) * (0.5 / PI) + 0.5);
+                float v_tex = acos(clamp(init_dir.z, -1.0, 1.0)) / PI;
+                grain = dot(textureLod(u_planet_maps, vec3(u_tex, v_tex, 3.0), 0.0).rgb, vec3(0.333));
+            }
+            albedo = mix(vec3(0.76, 0.52, 0.11), vec3(1.00, 0.82, 0.28), clamp(0.45 + 0.9 * grain, 0.0, 1.0));
+        } else if (shell < 0.78) {
             // Exposed deep mantle / iron core revealed after crust is ripped open
             albedo = (mat_id == 1u) ? vec3(0.28, 0.24, 0.22) : vec3(0.18, 0.13, 0.10);
         } else if (pc.flags_mode.z > 0.5 && tex_id < 5u) {
@@ -333,6 +342,7 @@ void main() {
         if (mat_id == 0u)      albedo = vec3(0.22, 0.65, 0.85);
         else if (mat_id == 1u) albedo = vec3(0.85, 0.45, 0.16);
         else if (mat_id == 2u) albedo = vec3(0.60, 0.85, 0.98);
+        else if (mat_id == 4u) albedo = vec3(0.98, 0.80, 0.22);
         else                   albedo = vec3(0.75, 0.45, 0.92);
     }
 
@@ -344,8 +354,18 @@ void main() {
     float diffuse = smoothstep(-0.08, 0.92, ndotl) * shadow;
     vec3 lit = albedo * (0.018 + diffuse * 1.25);
 
-    // Subtle ocean specular & Rayleigh blue atmospheric rim on Earth
-    if (mode == 0u && tex_id == 0u && shell > 0.80) {
+    // Metallic 24K Gold PBR reflection (sharp solar specular + broad sheen + golden Fresnel rim)
+    if (mode == 0u && mat_id == 4u) {
+        vec3 H = normalize(L + V);
+        float ndoth = max(dot(N, H), 0.0);
+        float spec_tight = pow(ndoth, 56.0) * 1.85;
+        float spec_broad = pow(ndoth, 10.0) * 0.55;
+        float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.0);
+        lit = albedo * (0.045 + diffuse * 0.72)
+            + vec3(1.00, 0.86, 0.42) * (spec_tight + spec_broad) * smoothstep(-0.05, 0.25, ndotl) * shadow
+            + vec3(0.88, 0.64, 0.18) * fresnel * (0.28 + 0.55 * diffuse);
+    } else if (mode == 0u && tex_id == 0u && shell > 0.80) {
+        // Subtle ocean specular & Rayleigh blue atmospheric rim on Earth
         vec3 H = normalize(L + V);
         float blue_ocean = clamp((albedo.b - max(albedo.r, albedo.g)) * 4.5, 0.0, 1.0);
         float spec = pow(max(dot(N, H), 0.0), 42.0) * blue_ocean * diffuse * 0.45;
@@ -353,8 +373,8 @@ void main() {
         lit += vec3(0.95, 0.97, 1.0) * spec + vec3(0.18, 0.48, 0.95) * rim * 0.65;
     }
 
-    // Shock-heated molten crust & magma incandescent glow (silicate rocks begin glowing red > ~1250 K)
-    float hot_start = (shell > 0.78) ? 1250.0 : 4800.0;
+    // Shock-heated molten crust & magma incandescent glow (silicate > 1250 K, molten gold > 1337 K)
+    float hot_start = (mat_id == 4u) ? 1337.0 : ((shell > 0.78) ? 1250.0 : 4800.0);
     float glow_t = smoothstep(hot_start, hot_start + 3400.0, temp_K);
     vec3 emission = blackbody(temp_K) * glow_t * (1.2 + 2.8 * glow_t);
 
