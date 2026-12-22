@@ -34,6 +34,40 @@ ctest --preset release
 .\build\windows-msvc\Release\CaeloSPH.exe
 ```
 
+## Building (Linux / GCC or Clang)
+
+Use a C++20 compiler, CMake 3.25+, Ninja, Python 3.10+ with Pillow, and
+`glslc` with Vulkan 1.3 target support. A Vulkan 1.3-capable GPU and an
+appropriate Vulkan driver are needed to run the desktop application.
+
+For Ubuntu 24.04 (X11 and Wayland development dependencies):
+
+```sh
+sudo apt install build-essential cmake ninja-build python3 python3-pil glslc \
+    libvulkan1 libvulkan-dev libx11-dev libxext-dev libxrandr-dev \
+    libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev \
+    libxrender-dev libwayland-dev wayland-protocols \
+    libxkbcommon-dev libdrm-dev libgbm-dev libudev-dev libegl-dev
+cmake --preset linux-release
+cmake --build --preset linux-release
+ctest --preset linux-release
+./build/linux-release/CaeloSPH
+```
+
+For CMake 4, older fetched dependencies may require adding
+`-DCMAKE_POLICY_VERSION_MINIMUM=3.5` to the configure command.
+
+For the CPU numerical tests alone (no Vulkan, shaders, SDL, or GUI dependencies):
+
+```sh
+cmake --preset linux-core-tests
+cmake --build --preset linux-core-tests
+ctest --preset linux-core-tests
+```
+
+Linux reports fatal C++ errors to stderr as well as an error log. The Windows
+native exception dialog remains unchanged.
+
 Useful CLI flags:
 * `--validation` — Enable `VK_LAYER_KHRONOS_validation`
 * `--no-vsync` — Use `VK_PRESENT_MODE_IMMEDIATE_KHR`

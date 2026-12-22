@@ -10,9 +10,43 @@ if(MSVC)
     add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/MP>)
 endif()
 
+include(CTest)
+option(CAELOSPH_BUILD_APP "Build the SDL/Vulkan desktop application" ON)
+
+# Pure C++20 scientific core (zero Vulkan/SDL/UI dependencies).
+add_library(sph_core STATIC
+    sph_core/src/initial_conditions.cpp
+    sph_core/src/cpu_reference.cpp)
+target_include_directories(sph_core PUBLIC sph_core/include)
+target_compile_features(sph_core PUBLIC cxx_std_20)
+if(MSVC)
+    target_compile_options(sph_core PRIVATE /W4 /WX /utf-8 /permissive-)
+else()
+    target_compile_options(sph_core PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(sph_core_tests tests/sph_core_tests.cpp)
+    target_link_libraries(sph_core_tests PRIVATE sph_core)
+    if(MSVC)
+        target_compile_options(sph_core_tests PRIVATE /W4 /WX /utf-8 /permissive-)
+    endif()
+    add_test(NAME sph_core_tests COMMAND sph_core_tests)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(fatal_error_posix_tests
+            tests/fatal_error_posix_tests.cpp src/platform/fatal_error_posix.cpp)
+        target_include_directories(fatal_error_posix_tests PRIVATE src)
+        add_test(NAME fatal_error_posix_tests
+            COMMAND fatal_error_posix_tests "${PROJECT_BINARY_DIR}/diagnostics-test")
+    endif()
+endif()
+
+if(NOT CAELOSPH_BUILD_APP)
+    return()
+endif()
+
 set(FETCHCONTENT_BASE_DIR "${PROJECT_SOURCE_DIR}/.deps/build" CACHE PATH "Dependency workspace")
 include(cmake/Dependencies.cmake)
-include(CTest)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 find_program(CAELOSPH_GLSLC NAMES glslc REQUIRED)
@@ -100,21 +134,8 @@ add_custom_target(caelosph_generated DEPENDS
     "${CAELOSPH_SHADER_HEADER}" "${CAELOSPH_SHADER_SOURCE}"
     "${CAELOSPH_LOGO_HEADER}" "${CAELOSPH_LOGO_SOURCE}")
 
-# Pure C++20 scientific core (zero Vulkan/SDL/UI dependencies).
-add_library(sph_core STATIC
-    sph_core/src/initial_conditions.cpp
-    sph_core/src/cpu_reference.cpp)
-target_include_directories(sph_core PUBLIC sph_core/include)
-target_compile_features(sph_core PUBLIC cxx_std_20)
-if(MSVC)
-    target_compile_options(sph_core PRIVATE /W4 /WX /utf-8 /permissive-)
-else()
-    target_compile_options(sph_core PRIVATE -Wall -Wextra -Wpedantic)
-endif()
-
 set(CAELOSPH_EXE_SOURCES
     src/main.cpp
-    src/platform/fatal_error.cpp
     src/render/gpu_allocator.cpp
     src/render/descriptor_pools.cpp
     src/render/vulkan_context.cpp
@@ -126,7 +147,9 @@ set(CAELOSPH_EXE_SOURCES
     "${CAELOSPH_SHADER_SOURCE}"
     "${CAELOSPH_LOGO_SOURCE}")
 if(WIN32)
-    list(APPEND CAELOSPH_EXE_SOURCES assets/app.rc)
+    list(APPEND CAELOSPH_EXE_SOURCES assets/app.rc src/platform/fatal_error.cpp)
+else()
+    list(APPEND CAELOSPH_EXE_SOURCES src/platform/fatal_error_posix.cpp)
 endif()
 
 add_executable(CaeloSPH WIN32 ${CAELOSPH_EXE_SOURCES})
@@ -140,10 +163,10 @@ target_link_libraries(CaeloSPH PRIVATE
     imgui_node_editor
     nlohmann_json::nlohmann_json
     caelosph_spng)
-target_compile_definitions(CaeloSPH PRIVATE
-    NOMINMAX
-    WIN32_LEAN_AND_MEAN
-    CAELOSPH_VERSION_STRING="${PROJECT_VERSION}")
+target_compile_definitions(CaeloSPH PRIVATE CAELOSPH_VERSION_STRING="${PROJECT_VERSION}")
+if(WIN32)
+    target_compile_definitions(CaeloSPH PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
 if(MSVC)
     target_compile_options(CaeloSPH PRIVATE /W4 /WX /utf-8 /permissive-)
 endif()
@@ -165,12 +188,3 @@ add_custom_command(TARGET CaeloSPH POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PROJECT_SOURCE_DIR}/assets/fonts/NotoSansSC-Medium.ttf"    "$<TARGET_FILE_DIR:CaeloSPH>/assets/fonts/NotoSansSC-Medium.ttf"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PROJECT_SOURCE_DIR}/assets/fonts/NOTICE_FONTS.txt"         "$<TARGET_FILE_DIR:CaeloSPH>/assets/fonts/NOTICE_FONTS.txt"
     VERBATIM)
-
-if(BUILD_TESTING)
-    add_executable(sph_core_tests tests/sph_core_tests.cpp)
-    target_link_libraries(sph_core_tests PRIVATE sph_core)
-    if(MSVC)
-        target_compile_options(sph_core_tests PRIVATE /W4 /WX /utf-8 /permissive-)
-    endif()
-    add_test(NAME sph_core_tests COMMAND sph_core_tests)
-endif()

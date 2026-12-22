@@ -3,7 +3,12 @@ include(FetchContent)
 # Optional sibling reuse of Caelovista_Engine's already-fetched dependency sources
 # so local builds start immediately without re-downloading. Standalone clones fall
 # back to the pinned URL + SHA-256 archives below.
-set(CAELOSPH_LOCAL_DEPS_ROOT "F:/Caelovista_Engine/.deps/build" CACHE PATH
+if(WIN32)
+    set(CAELOSPH_DEFAULT_LOCAL_DEPS_ROOT "F:/Caelovista_Engine/.deps/build")
+else()
+    set(CAELOSPH_DEFAULT_LOCAL_DEPS_ROOT "")
+endif()
+set(CAELOSPH_LOCAL_DEPS_ROOT "${CAELOSPH_DEFAULT_LOCAL_DEPS_ROOT}" CACHE PATH
     "Optional existing sibling FetchContent source root (read-only)")
 
 function(caelosph_dependency name src_folder url digest)
