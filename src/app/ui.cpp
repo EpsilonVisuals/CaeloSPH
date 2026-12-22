@@ -153,6 +153,7 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
                      RenderSettings& render, UiState& ui) {
     using i18n::Key;
     using i18n::tr;
+    const bool zh = i18n::language() == i18n::Language::ZhCN;
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float W = vp->Size.x;
@@ -255,7 +256,11 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
             y += 20.0f;
         }
         char line2[160]{};
-        if (solver.last_scene_relaxed()) {
+        if (solver.render_only()) {
+            std::snprintf(line2, sizeof(line2), "CPU FP64 | %s | Step %llu",
+                ui.cpu_busy ? "Computing..." : "Ready", static_cast<unsigned long long>(solver.step_counter()));
+            draw_shadow_text(fg, mono_f, mono_sz, ImVec2(x, y), IM_COL32(175, 196, 216, 205), line2);
+        } else if (solver.last_scene_relaxed()) {
             std::snprintf(line2, sizeof(line2), "%s | v_res %.3f km/s",
                 tr(Key::EquilibriumReady), solver.last_relax_residual_km_s());
             draw_shadow_text(fg, mono_f, mono_sz, ImVec2(x, y), IM_COL32(118, 226, 180, 215), line2);
@@ -318,7 +323,9 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
 
             ImGui::PushFont(mono_f);
             ImGui::SetNextItemWidth(68.0f);
+            ImGui::BeginDisabled(ui.cpu_backend);
             ImGui::SliderInt("##rate", &ui.steps_per_frame, 1, 24, "%dx");
+            ImGui::EndDisabled();
             ImGui::PopFont();
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr(Key::SubstepsTip));
 
@@ -481,6 +488,21 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
                 }
 
                 if (ImGui::CollapsingHeader(tr(Key::SecSolver), ImGuiTreeNodeFlags_DefaultOpen)) {
+                    int backend = ui.cpu_backend ? 1 : 0;
+                    const char* names[] = {"GPU Vulkan", "CPU FP64"};
+                    if (ImGui::Combo(zh ? "求解后端" : "Solver backend", &backend, names, 2)) {
+                        ui.cpu_backend = backend == 1;
+                        ui.sim_running = false;
+                        ui.rebuild_cloud_requested = true;
+                    }
+                    ImGui::TextWrapped("%s", zh ? "切换后端会重置场景。" : "Changing backend resets the scene.");
+                    if (ui.cpu_backend) {
+                        ImGui::SliderInt(zh ? "CPU 线程数" : "CPU threads", &ui.cpu_threads, 0, 32);
+                        if (ui.cpu_threads == 0) ImGui::TextUnformatted(zh ? "0 = 自动" : "0 = automatic");
+                        ImGui::TextWrapped("%s", zh ? "CPU 计算，Vulkan 渲染；后台每次求解一步。" :
+                            "CPU physics, Vulkan rendering; one background step at a time.");
+                    }
+
                     ImGui::PushFont(mono_f);
                     if (ImGui::SliderInt(tr(Key::PresetTotal), &ui.particle_budget_k, 4, 200, "%d k")) {}
                     if (ImGui::IsItemDeactivatedAfterEdit()) ui.load_preset_requested = true;
@@ -489,6 +511,7 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
                     if (ImGui::Checkbox(tr(Key::SphHydro), &ui.setup.enable_sph)) {
                         solver.enable_sph = ui.setup.enable_sph;
                     }
+                    ImGui::BeginDisabled(ui.cpu_backend);
                     if (ImGui::Checkbox(tr(Key::PreRelaxPlanets), &ui.auto_relax_planets)) dirty = true;
                     if (ui.auto_relax_planets) {
                         ImGui::PushFont(mono_f);
@@ -496,10 +519,13 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
                         ImGui::PopFont();
                         if (ImGui::Button(tr(Key::ReEquilibrateNow), ImVec2(-1.0f, 0.0f))) ui.force_relax_requested = true;
                     }
+                    ImGui::EndDisabled();
+                    if (ui.cpu_backend) ImGui::TextWrapped("%s", zh ? "CPU 后端使用解析初态，不执行 GPU 松弛。" :
+                        "CPU uses the scene initializer without GPU relaxation.");
                     ImGui::PushFont(mono_f);
                     ImGui::SliderFloat(tr(Key::BhTheta), &solver.bh_theta, 0.25f, 1.0f, "%.2f");
                     ImGui::SliderFloat(tr(Key::CflFactor), &solver.cfl_factor, 0.10f, 0.50f, "%.2f");
-                    ImGui::SliderFloat(tr(Key::DtMultiplier), &solver.dt_multiplier, 0.25f, 2.0f, "%.2fx");
+                    ImGui::SliderFloat(tr(Key::DtMultiplier), &solver.dt_multiplier, 0.25f, ui.cpu_backend ? 1.0f : 2.0f, "%.2fx");
                     ImGui::SliderFloat(tr(Key::ViscAlpha), &solver.alpha_visc, 0.0f, 2.5f, "%.2f");
                     ImGui::PopFont();
                 }
@@ -524,6 +550,8 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
                 "Step %llu | dt %.2f s | Max %.2f km/s | Wall %.1f s",
                 static_cast<unsigned long long>(solver.step_counter()),
                 solver.current_dt_s(), st.max_speed_km_s, ui.wallclock_s);
+            if (solver.render_only()) ImGui::Text("CPU step %.1f ms | %s", ui.cpu_step_ms,
+                ui.cpu_busy ? "Computing..." : "Ready");
             ImGui::PopFont();
             ImGui::Spacing();
 
@@ -567,7 +595,9 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
                 ImGui::PushFont(mono_f);
                 ImGui::SliderInt(tr(Key::BilateralRadius), &render.smooth_radius_px, 2, 16, "%d px");
                 ImGui::PopFont();
+                ImGui::BeginDisabled(ui.cpu_backend);
                 ImGui::Checkbox(tr(Key::EclipseShadows), &render.eclipse_shadows);
+                ImGui::EndDisabled();
             }
             ImGui::PushFont(mono_f);
             ImGui::SliderFloat(tr(Key::ParticleScale), &render.particle_size, 0.40f, 2.4f, "%.2f");

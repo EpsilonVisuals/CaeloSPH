@@ -26,6 +26,11 @@ struct UiState {
     int selected_body{0};
     int particle_budget_k{24};
 
+    bool cpu_backend{false}; // switch resets the scene, never converts a running GPU state
+    int cpu_threads{0}; // zero = automatic
+    bool cpu_busy{false};
+    double cpu_step_ms{0.0};
+
     bool sim_running{false};
     bool single_step_requested{false};
     bool reset_sim_requested{false};

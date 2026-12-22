@@ -91,7 +91,7 @@ const char* tr(Key key) {
     case Key::VelocityKms:         return zh ? "速度 (km/s)" : "Velocity (km/s)";
     case Key::Particles:           return zh ? "天体粒子数" : "Particles";
     case Key::RemoveBody:          return zh ? "移除选中天体" : "Remove Body";
-    case Key::SecSolver:           return zh ? "GPU 求解器与预平衡松弛" : "GPU Solver & Hydrostatic Relaxation";
+    case Key::SecSolver:           return zh ? "物理求解器与预平衡松弛" : "Physics Solver & Hydrostatic Relaxation";
     case Key::PresetTotal:         return zh ? "场景总粒子预算" : "Preset Total";
     case Key::SphHydro:            return zh ? "启用 SPH 流体动力学" : "SPH Hydrodynamics";
     case Key::PreRelaxPlanets:     return zh ? "行星自动临界阻尼预平衡" : "Pre-Relax Planets (Critical Damping)";

@@ -74,6 +74,44 @@ Useful CLI flags:
 * `--particles-k <N>` — Initial particle count in thousands (10–500)
 * `--frames <N>` — Render `N` frames and exit (for automated smoke testing)
 
+## Headless CPU SPH solver
+
+`CaeloSPH_CPU` is a standalone double-precision solver for reference calculations
+and CPU-only machines. It uses the built-in scene initializer, a spatial tree for
+neighbor queries, optional Barnes–Hut gravity, Wendland C2 SPH, Tillotson/ideal-gas
+EOS, Monaghan viscosity with Balsara switch, conduction, and KDK time integration.
+It keeps FP64 state throughout each simulation; `snapshot()` is an explicit FP32
+conversion for Vulkan rendering. The desktop physics inspector has a
+**GPU Vulkan / CPU FP64** selector. Choosing a different backend resets the
+scene. CPU steps run on a worker while the UI renders the last completed state;
+Vulkan remains required for the desktop renderer. The CPU backend starts with
+the scene initializer (no GPU pre-relaxation) and disables the GPU-LBVH eclipse
+shadow option. Other rendering remains available. CPU timestep multiplier is
+limited to 1x; CPU mode computes one in-flight step at a time, independently of
+rendered FPS. For desktop startup tests, use `--cpu --cpu-threads 8 --start-sim
+--frames 10`.
+
+```sh
+cmake --preset linux-core-tests
+cmake --build --preset linux-core-tests
+ctest --preset linux-core-tests
+./build/linux-core-tests/CaeloSPH_CPU --preset 1 --particles 60000 --steps 100 --threads 8 --csv theia.csv
+```
+
+Use `--help` for presets and flags. `--exact --fixed-h` enables direct pairwise
+gravity, exact tree neighbor queries and fixed smoothing lengths for small
+reference cases. `--steps 0 --csv initial.csv` exports t=0 density, acceleration
+and other state by original particle ID in SI units; all internal energies and
+reported conservation metrics use normalized units. The generated initial state
+uses the CPU scene initializer, not the GPU's additional isolated-body relaxation.
+The adaptive CPU solver recomputes density with the updated smoothing length,
+uses a standalone tree opening policy, and does not impose the GPU's minimum
+timestep floor. Its results are therefore not promised to be bitwise identical to
+GPU results. Validate against fixed-h/direct-gravity cases before interpreting
+differences in a full impact. Variable softening, viscosity, EOS and finite
+timestep can introduce energy drift. No quantitative Moon-formation claim is
+made merely from a successful run.
+
 ## Roadmap
 
 * **Phase 0 (Done)**: CMake + SHA-256 dependency system, CaeloSPH logo & GPLv3, `GpuAllocator`, `descriptor_pools`, Vulkan 1.3 dynamic-rendering context, double-precision anchor camera, ImGui HUD, and SoA SSBO particle preview.

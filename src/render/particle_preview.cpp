@@ -561,6 +561,7 @@ void ParticlePreviewRenderer::update_surface_descriptors() {
 
 void ParticlePreviewRenderer::bind_solver_banks(const GpuSphSolver& solver) {
     banks_bound_ = false;
+    render_only_banks_ = solver.render_only();
     if (!ctx_ || solver.particle_count() == 0) return;
 
     cached_lbvh_ = solver.lbvh_nodes_info();
@@ -1380,7 +1381,7 @@ void ParticlePreviewRenderer::draw(VkCommandBuffer cmd, VkExtent2D extent, const
             static_cast<float>(settings.color_mode),
             static_cast<float>(particle_count),
             has_planet_maps_ ? 1.0f : 0.0f,
-            settings.eclipse_shadows ? 1.0f : 0.0f
+            settings.eclipse_shadows && !render_only_banks_ ? 1.0f : 0.0f
         };
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, surf_resolve_pipeline_);

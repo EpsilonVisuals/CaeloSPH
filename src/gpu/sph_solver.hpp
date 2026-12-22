@@ -1,5 +1,6 @@
 #pragma once
 #include "caelosph/body_setup.hpp"
+#include "caelosph/cpu_sph_solver.hpp"
 #include "caelosph/particle_state.hpp"
 #include "render/vulkan_context.hpp"
 #include <array>
@@ -50,7 +51,11 @@ public:
     void shutdown();
 
     // Upload initial cloud and compute t=0 forces, LBVH, and initial statistics.
-    void upload_cloud(const ParticleCloud& cloud, const SceneSetup& setup);
+    void upload_cloud(const ParticleCloud& cloud, const SceneSetup& setup, bool render_only = false);
+
+    // CPU mode: no GPU physics dispatches; stable-bank upload for rendering and UI telemetry.
+    void update_cpu_snapshot(const CpuSphSolver& cpu, std::uint64_t step_count);
+    bool render_only() const { return render_only_; }
 
     // Build cloud from SceneSetup with per-body isolated GPU hydrostatic relaxation
     // (cached per body physical signature so changing impact position/velocity is instant).
@@ -176,6 +181,7 @@ private:
     float h_max_sim_{0.8f};
     UnitScale units_{};
     bool stats_dirty_{false};
+    bool render_only_{false};
 
     SimStatsSample latest_stats_{};
     std::vector<SimStatsSample> history_;

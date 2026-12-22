@@ -18,6 +18,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <future>
+#include <memory>
 #include <string>
 
 int main(int argc, char** argv) {
@@ -30,6 +32,8 @@ int main(int argc, char** argv) {
     bool verify_galaxy = false;
     bool profile_gpu = false;
     bool start_sim = false;
+    bool start_cpu = false;
+    int start_cpu_threads = 0;
     bool start_bh_preset = false;
     int max_frames = 0;
     int initial_k = 24;
@@ -41,6 +45,8 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--verify-galaxy") == 0) verify_galaxy = true;
         else if (std::strcmp(argv[i], "--profile-gpu") == 0) profile_gpu = true;
         else if (std::strcmp(argv[i], "--start-sim") == 0) start_sim = true;
+        else if (std::strcmp(argv[i], "--cpu") == 0) start_cpu = true;
+        else if (std::strcmp(argv[i], "--cpu-threads") == 0 && i + 1 < argc) start_cpu_threads = std::clamp(std::atoi(argv[++i]), 0, 32);
         else if (std::strcmp(argv[i], "--preset-bh") == 0) start_bh_preset = true;
         else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) max_frames = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--particles-k") == 0 && i + 1 < argc) initial_k = std::atoi(argv[++i]);
@@ -262,13 +268,35 @@ int main(int argc, char** argv) {
         controls.auto_orbit = false;
         RenderSettings render_settings;
         UiState ui;
+        ui.cpu_backend = start_cpu;
+        ui.cpu_threads = start_cpu_threads;
+        std::unique_ptr<CpuSphSolver> cpu;
+        std::future<double> cpu_job;
+        std::uint64_t cpu_steps = 0;
+        bool cpu_single_pending = false;
         ui.particle_budget_k = std::clamp(initial_k, 4, 200);
         if (start_bh_preset) ui.active_preset = DemoPreset::AccretionDisk;
         ui.setup = make_preset_setup(ui.active_preset, static_cast<std::uint32_t>(ui.particle_budget_k) * 1000u);
 
         auto upload_current_setup = [&](bool reset_cam, bool force_relax = false) {
-            const auto cloud = solver.build_relaxed_cloud(ui.setup, ui.auto_relax_planets, ui.relax_steps, force_relax);
-            solver.upload_cloud(cloud, ui.setup);
+            if (cpu_job.valid()) cpu_job.get(); // finish any in-flight CPU step before replacing state
+            cpu.reset();
+            cpu_steps = 0; cpu_single_pending = false; ui.cpu_busy = false; ui.cpu_step_ms = 0.0;
+            ui.single_step_requested = false;
+            ParticleCloud cloud;
+            if (ui.cpu_backend) {
+                cloud = build_particle_cloud(ui.setup, 42);
+                auto opts = CpuSphOptions::from_scene(ui.setup);
+                opts.threads = static_cast<unsigned>(ui.cpu_threads);
+                cpu = std::make_unique<CpuSphSolver>(cloud, opts);
+                cloud = cpu->snapshot();
+                solver.upload_cloud(cloud, ui.setup, true);
+                solver.dt_multiplier = std::min(solver.dt_multiplier, 1.0f);
+                solver.update_cpu_snapshot(*cpu, cpu_steps);
+            } else {
+                cloud = solver.build_relaxed_cloud(ui.setup, ui.auto_relax_planets, ui.relax_steps, force_relax);
+                solver.upload_cloud(cloud, ui.setup);
+            }
             preview.bind_solver_banks(solver);
             ui.wallclock_s = 0.0;
             const bool is_bh = (!ui.setup.bodies.empty() && ui.setup.bodies[0].kind == BodyKind::AccretionDisk);
@@ -381,7 +409,37 @@ int main(int argc, char** argv) {
             }
 
             const bool should_step = ui.sim_running || ui.single_step_requested;
-            const int n_steps = ui.single_step_requested ? 1 : (should_step ? std::clamp(ui.steps_per_frame, 1, 24) : 0);
+            const int n_steps = cpu ? 0 : (ui.single_step_requested ? 1 : (should_step ? std::clamp(ui.steps_per_frame, 1, 24) : 0));
+            if (cpu) {
+                using namespace std::chrono_literals;
+                cpu_single_pending = cpu_single_pending || ui.single_step_requested;
+                if (cpu_job.valid() && cpu_job.wait_for(0ms) == std::future_status::ready) {
+                    ui.cpu_step_ms = cpu_job.get();
+                    solver.update_cpu_snapshot(*cpu, ++cpu_steps);
+                }
+                if (!cpu_job.valid() && (ui.sim_running || cpu_single_pending)) {
+                    cpu_single_pending = false;
+                    auto opts = CpuSphOptions::from_scene(ui.setup);
+                    opts.theta = solver.bh_theta;
+                    opts.cfl = solver.cfl_factor;
+                    opts.alpha_visc = solver.alpha_visc;
+                    opts.beta_visc = solver.beta_visc;
+                    opts.softening_scale = solver.softening_scale;
+                    opts.sph = solver.enable_sph;
+                    opts.threads = static_cast<unsigned>(ui.cpu_threads);
+                    const double dt_scale = std::clamp(static_cast<double>(solver.dt_multiplier), 0.05, 1.0);
+                    auto* engine = cpu.get();
+                    // Worker only touches its own FP64 solver; Vulkan upload stays on the main thread.
+                    cpu_job = std::async(std::launch::async, [engine, opts, dt_scale] {
+                        auto t0 = Clock::now();
+                        engine->set_options(opts);
+                        engine->step(engine->suggested_dt() * dt_scale);
+                        return std::chrono::duration<double, std::milli>(Clock::now()-t0).count();
+                    });
+                }
+                ui.cpu_busy = cpu_job.valid();
+                if (ui.cpu_busy || ui.sim_running) ui.wallclock_s += dt;
+            }
             ui.single_step_requested = false;
 
             if (n_steps > 0) {
@@ -411,10 +469,14 @@ int main(int argc, char** argv) {
             if (drawn) {
                 ++rendered_frames;
                 if (max_frames > 0 && rendered_frames >= max_frames) {
+                    if (cpu_job.valid()) {
+                        ui.cpu_step_ms = cpu_job.get();
+                        solver.update_cpu_snapshot(*cpu, ++cpu_steps);
+                    }
                     vk.wait_idle();
                     solver.collect_stats();
                     const auto& st = solver.latest_stats();
-                    std::cout << "[CaeloSPH] Smoke run completed: frames=" << rendered_frames
+                    std::cout << "[CaeloSPH] Smoke run completed: solver=" << (cpu ? "CPU" : "GPU") << " frames=" << rendered_frames
                               << " steps=" << solver.step_counter()
                               << " sim_time_s=" << solver.sim_time_s()
                               << " gpu=" << vk.device_name()
@@ -428,6 +490,7 @@ int main(int argc, char** argv) {
         }
 
         fatal_error::stage(L"Shutting down");
+        if (cpu_job.valid()) cpu_job.get();
         preview.shutdown();
         solver.shutdown();
         vk.shutdown();

@@ -16,9 +16,15 @@ option(CAELOSPH_BUILD_APP "Build the SDL/Vulkan desktop application" ON)
 # Pure C++20 scientific core (zero Vulkan/SDL/UI dependencies).
 add_library(sph_core STATIC
     sph_core/src/initial_conditions.cpp
-    sph_core/src/cpu_reference.cpp)
+    sph_core/src/cpu_reference.cpp
+    sph_core/src/cpu_sph_solver.cpp)
 target_include_directories(sph_core PUBLIC sph_core/include)
 target_compile_features(sph_core PUBLIC cxx_std_20)
+find_package(Threads REQUIRED)
+target_link_libraries(sph_core PUBLIC Threads::Threads)
+
+add_executable(CaeloSPH_CPU cli/cpu_sph_main.cpp)
+target_link_libraries(CaeloSPH_CPU PRIVATE sph_core)
 if(MSVC)
     target_compile_options(sph_core PRIVATE /W4 /WX /utf-8 /permissive-)
 else()
@@ -32,6 +38,9 @@ if(BUILD_TESTING)
         target_compile_options(sph_core_tests PRIVATE /W4 /WX /utf-8 /permissive-)
     endif()
     add_test(NAME sph_core_tests COMMAND sph_core_tests)
+    add_executable(cpu_sph_tests tests/cpu_sph_tests.cpp)
+    target_link_libraries(cpu_sph_tests PRIVATE sph_core)
+    add_test(NAME cpu_sph_tests COMMAND cpu_sph_tests)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(fatal_error_posix_tests
             tests/fatal_error_posix_tests.cpp src/platform/fatal_error_posix.cpp)
