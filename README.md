@@ -9,6 +9,12 @@
   Powered by Caelovista Vulkan Architecture | Licensed under <strong>GNU GPLv3</strong>
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/theia_impact_400k.jpg" width="960" alt="CaeloSPH — Theia Moon-Forming Giant Impact (400,000 SPH particles on Vulkan 1.3)" />
+  <br/>
+  <em>Theia Moon-Forming Giant Impact (Hull et al. 2024) | 400,000 GPU SPH particles with Tillotson EOS &amp; 2K advected planetary surfaces</em>
+</p>
+
 ---
 
 ## Overview
