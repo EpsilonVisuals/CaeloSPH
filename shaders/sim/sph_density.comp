@@ -1,0 +1,166 @@
+#version 460
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_vote  : require
+#include "../common/eos.glsl"
+
+// Subgroup-collective variable-h Wendland C2 SPH density, Balsara switch, and EOS
+// over 16-particle Morton leaf clusters. Zero workgroup barriers, exact per-particle subgroupAny()
+// AABB culling, single-pass convergence on steady steps.
+
+layout(local_size_x = 128) in;
+
+layout(std140, set = 0, binding = 0) uniform ParamsUBO { SimParams params; };
+layout(std430, set = 0, binding = 1) readonly buffer PosMassBuf { vec4 pos_mass[]; };
+layout(std430, set = 0, binding = 2) buffer VelHBuf             { vec4 vel_h[]; };
+layout(std430, set = 0, binding = 3) buffer ThermoBuf           { vec4 thermo[]; };
+layout(std430, set = 0, binding = 4) readonly buffer MatBuf     { uvec4 mat_flags[]; };
+layout(std430, set = 0, binding = 5) readonly buffer NodeBuf    { LbvhNode nodes[]; };
+layout(std430, set = 0, binding = 6) buffer AuxSphBuf           { vec4 aux_sph[]; };
+
+shared uint s_stack[8][48];
+shared vec4 s_leaf_pm[8][CLUSTER_SIZE];
+shared vec3 s_leaf_v[8][CLUSTER_SIZE];
+shared uint s_leaf_flags[8][CLUSTER_SIZE];
+
+void main() {
+    if (params.enable_sph == 0u || params.count < 2u) return;
+
+    uint i    = gl_GlobalInvocationID.x;
+    uint sg   = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    bool in_bounds = (i < params.count);
+
+    uvec4 mfi = in_bounds ? mat_flags[i] : uvec4(0u);
+    bool is_bh = in_bounds && ((mfi.z & 8u) != 0u);
+    bool is_valid = in_bounds && !is_bh;
+
+    if (is_bh) {
+        aux_sph[i] = vec4(0.0, 0.05, 0.0, aux_sph[i].w);
+    }
+    if (!subgroupAny(is_valid)) return;
+
+    vec4 pmi = is_valid ? pos_mass[i] : vec4(0.0);
+    vec4 vhi = is_valid ? vel_h[i]    : vec4(0.0);
+    vec4 thi = is_valid ? thermo[i]   : vec4(0.0);
+
+    vec3 pi  = pmi.xyz;
+    vec3 vi  = vhi.xyz;
+    float hi = is_valid ? clamp(vhi.w, params.h_min, params.h_max) : 0.0;
+
+    uint num_clusters = (params.count + CLUSTER_SIZE - 1u) >> CLUSTER_SHIFT;
+    uint leaf_base = (num_clusters > 1u) ? (num_clusters - 1u) : 0u;
+
+    float rho = 0.0;
+    float div_v = 0.0;
+    vec3 curl_v = vec3(0.0);
+    uint ngb_count = 1u;
+
+    for (int iter = 0; iter < 2; ++iter) {
+        float search_r  = 2.0 * hi;
+        float search_r2 = search_r * search_r;
+
+        rho = is_valid ? (pmi.w * wendland_c2_w(0.0, hi)) : 0.0;
+        div_v = 0.0;
+        curl_v = vec3(0.0);
+        ngb_count = 1u;
+
+        if (lane == 0u) {
+            s_stack[sg][0] = (num_clusters > 1u) ? 0u : LEAF_BIT;
+        }
+        subgroupBarrier();
+        int sp = 1;
+
+        while (sp > 0) {
+            uint ref = s_stack[sg][--sp];
+            bool is_leaf = (ref & LEAF_BIT) != 0u;
+            uint nidx = is_leaf ? (leaf_base + (ref & ~LEAF_BIT)) : ref;
+
+            vec3 bmin = nodes[nidx].aabb_min_h.xyz;
+            vec3 bmax = nodes[nidx].aabb_max_pad.xyz;
+
+            bool overlap = is_valid && (aabb_dist_sq(pi, bmin, bmax) <= search_r2);
+            if (subgroupAny(overlap)) {
+                if (!is_leaf) {
+                    uvec2 ch = nodes[nidx].children_meta.xy;
+                    if (sp < 46) {
+                        if (lane == 0u) {
+                            s_stack[sg][sp]     = ch.x;
+                            s_stack[sg][sp + 1] = ch.y;
+                        }
+                        sp += 2;
+                    }
+                    subgroupBarrier();
+                } else {
+                    uint c = ref & ~LEAF_BIT;
+                    uint start = c << CLUSTER_SHIFT;
+                    uint cnt = min(CLUSTER_SIZE, params.count - start);
+
+                    for (uint off = lane; off < cnt; off += gl_SubgroupSize) {
+                        uint idx = start + off;
+                        s_leaf_pm[sg][off]    = pos_mass[idx];
+                        s_leaf_v[sg][off]     = vel_h[idx].xyz;
+                        s_leaf_flags[sg][off] = mat_flags[idx].z;
+                    }
+                    subgroupBarrier();
+
+                    if (overlap) {
+                        for (uint k = 0u; k < cnt; ++k) {
+                            uint j = start + k;
+                            if (j != i && (s_leaf_flags[sg][k] & 8u) == 0u) {
+                                vec4 pmj = s_leaf_pm[sg][k];
+                                vec3 rij = pi - pmj.xyz;
+                                float r2 = dot(rij, rij);
+                                if (r2 < search_r2) {
+                                    float r = sqrt(r2);
+                                    rho += pmj.w * wendland_c2_w(r, hi);
+                                    ngb_count += 1u;
+                                    float gw = wendland_c2_grad_over_r(r, hi);
+                                    vec3 grad_w = rij * gw;
+                                    vec3 vji = s_leaf_v[sg][k] - vi;
+                                    div_v  += pmj.w * dot(vji, grad_w);
+                                    curl_v += pmj.w * cross(vji, grad_w);
+                                }
+                            }
+                        }
+                    }
+                    subgroupBarrier();
+                }
+            }
+        }
+
+        if (iter == 0) {
+            bool need_refine = false;
+            if (is_valid) {
+                float target_ngb = 40.0;
+                float ratio = pow(target_ngb / max(float(ngb_count), 4.0), 1.0 / 3.0);
+                float h_next = clamp(hi * clamp(ratio, 0.80, 1.14), params.h_min, params.h_max);
+                need_refine = (ngb_count < 24u || ngb_count > 64u) && (abs(h_next - hi) > 0.03 * hi);
+                hi = h_next;
+            }
+            if (!subgroupAny(need_refine)) break;
+        }
+    }
+
+    if (is_valid) {
+        rho = max(rho, 1e-6);
+        div_v /= rho;
+        curl_v /= rho;
+
+        vec3 eos = evaluate_eos_gpu(mfi.x, rho, thi.y,
+            params.density_scale_si, params.energy_scale_si,
+            params.pressure_scale_si, params.velocity_scale_si);
+        float P_norm  = eos.x;
+        float cs_norm = eos.y;
+        float temp_K  = eos.z;
+
+        float abs_div = abs(div_v);
+        float abs_curl = length(curl_v);
+        float balsara = abs_div / max(abs_div + abs_curl + 1e-4 * cs_norm / max(hi, 1e-5), 1e-7);
+
+        vel_h[i].w = hi;
+        thermo[i]  = vec4(rho, thi.y, temp_K, P_norm);
+        aux_sph[i].x = balsara;
+        aux_sph[i].y = cs_norm;
+        aux_sph[i].z = float(ngb_count);
+    }
+}

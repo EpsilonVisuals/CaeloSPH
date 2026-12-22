@@ -1,0 +1,22 @@
+#pragma once
+#include "caelosph/body_setup.hpp"
+#include "caelosph/particle_state.hpp"
+#include <cstddef>
+#include <cstdint>
+
+namespace caelosph {
+
+enum class DemoPreset : int {
+    EarthMercuryImpact = 0,
+    TheiaMoonImpact    = 1, // Hull et al. (2024) 500b073S Canonical Moon-Forming Impact
+    TheiaTillotson     = 2, // Ruiz-Bonilla et al. (2021) Tillotson EOS Canonical Impact
+    AccretionDisk      = 3,
+    GalaxyMerger       = 4,
+};
+
+const char* preset_name(DemoPreset preset);
+SceneSetup make_preset_setup(DemoPreset preset, std::uint32_t total_particles);
+ParticleCloud build_particle_cloud(const SceneSetup& setup, std::uint64_t seed = 42);
+ParticleCloud generate_demo_preset(DemoPreset preset, std::size_t target_particles, std::uint64_t seed = 42);
+
+} // namespace caelosph

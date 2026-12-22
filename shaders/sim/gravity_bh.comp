@@ -1,0 +1,121 @@
+#version 460
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_vote  : require
+#include "../common/eos.glsl"
+
+// True Bonsai Subgroup-Collective Barnes-Hut Gravity over 16-particle Morton leaf clusters.
+// 4 independent warps per 128-thread workgroup (100% SM occupancy), ZERO workgroup barriers,
+// 1-cycle hardware subgroupAny() exact per-particle opening test (zero box inflation!),
+// shared-memory per-warp stack + 16-particle leaf tiles.
+
+layout(local_size_x = 128) in;
+
+layout(std140, set = 0, binding = 0) uniform ParamsUBO { SimParams params; };
+layout(std430, set = 0, binding = 1) readonly buffer PosMassBuf { vec4 pos_mass[]; };
+layout(std430, set = 0, binding = 2) readonly buffer VelHBuf    { vec4 vel_h[]; };
+layout(std430, set = 0, binding = 3) readonly buffer NodeBuf    { LbvhNode nodes[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer AccelBuf  { vec4 accel_dudt[]; };
+layout(std430, set = 0, binding = 5) buffer AuxSphBuf           { vec4 aux_sph[]; };
+
+// Up to 8 subgroups per 128-thread workgroup (handles wave16, wave32, wave64 seamlessly)
+shared uint  s_stack[8][48];
+shared vec4  s_leaf_pm[8][CLUSTER_SIZE];
+shared float s_leaf_h[8][CLUSTER_SIZE];
+
+void main() {
+    uint i    = gl_GlobalInvocationID.x;
+    uint sg   = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    bool is_valid = (i < params.count);
+
+    vec3 pi  = is_valid ? pos_mass[i].xyz : vec3(0.0);
+    float hi = is_valid ? vel_h[i].w : 0.0;
+
+    float soft   = params.softening_scale;
+    float theta2 = params.bh_theta * params.bh_theta;
+
+    vec3 acc = vec3(0.0);
+    float phi = 0.0;
+
+    if (params.count >= 2u && subgroupAny(is_valid)) {
+        uint num_clusters = (params.count + CLUSTER_SIZE - 1u) >> CLUSTER_SHIFT;
+        uint leaf_base = (num_clusters > 1u) ? (num_clusters - 1u) : 0u;
+
+        if (lane == 0u) {
+            s_stack[sg][0] = (num_clusters > 1u) ? 0u : LEAF_BIT;
+        }
+        subgroupBarrier();
+        int sp = 1;
+
+        while (sp > 0) {
+            uint ref = s_stack[sg][--sp];
+            bool is_leaf = (ref & LEAF_BIT) != 0u;
+            uint nidx = is_leaf ? (leaf_base + (ref & ~LEAF_BIT)) : ref;
+
+            vec4 a  = nodes[nidx].aabb_min_h;
+            vec4 b  = nodes[nidx].aabb_max_pad;
+            vec4 cm = nodes[nidx].com_mass;
+
+            vec3 span = b.xyz - a.xyz;
+            float s = max(span.x, max(span.y, span.z));
+            vec3 d = cm.xyz - pi;
+            float dist2 = dot(d, d);
+
+            bool want_open = is_valid && (s * s >= theta2 * dist2 || dist2 <= 1e-10);
+
+            if (!subgroupAny(want_open)) {
+                // Every particle in this warp satisfies s/d < theta -> lockstep monopole!
+                if (is_valid) {
+                    float eps = max(1e-4, soft * max(hi, a.w));
+                    float r2 = dist2 + eps * eps;
+                    float inv_r = inversesqrt(r2);
+                    float inv_r3 = inv_r * inv_r * inv_r;
+                    acc += d * (cm.w * inv_r3);
+                    phi -= cm.w * inv_r;
+                }
+            } else if (!is_leaf) {
+                uvec2 ch = nodes[nidx].children_meta.xy;
+                if (sp < 46) {
+                    if (lane == 0u) {
+                        s_stack[sg][sp]     = ch.x;
+                        s_stack[sg][sp + 1] = ch.y;
+                    }
+                    sp += 2;
+                }
+                subgroupBarrier();
+            } else {
+                uint c = ref & ~LEAF_BIT;
+                uint start = c << CLUSTER_SHIFT;
+                uint cnt = min(CLUSTER_SIZE, params.count - start);
+
+                for (uint off = lane; off < cnt; off += gl_SubgroupSize) {
+                    s_leaf_pm[sg][off] = pos_mass[start + off];
+                    s_leaf_h[sg][off]  = vel_h[start + off].w;
+                }
+                subgroupBarrier();
+
+                if (is_valid) {
+                    for (uint k = 0u; k < cnt; ++k) {
+                        uint j = start + k;
+                        if (j != i) {
+                            vec4 pmj = s_leaf_pm[sg][k];
+                            float eps = max(1e-4, soft * max(hi, s_leaf_h[sg][k]));
+                            vec3 dj = pmj.xyz - pi;
+                            float r2 = dot(dj, dj) + eps * eps;
+                            float inv_r = inversesqrt(r2);
+                            float inv_r3 = inv_r * inv_r * inv_r;
+                            acc += dj * (pmj.w * inv_r3);
+                            phi -= pmj.w * inv_r;
+                        }
+                    }
+                }
+                subgroupBarrier();
+            }
+        }
+    }
+
+    if (is_valid) {
+        accel_dudt[i] = vec4(acc, 0.0);
+        aux_sph[i].w = phi;
+    }
+}

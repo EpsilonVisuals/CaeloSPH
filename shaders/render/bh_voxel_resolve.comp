@@ -1,0 +1,64 @@
+#version 460
+
+// Smoothly resolve fixed-point SPH voxel accumulator into a hardware-trilinear RGBA16F 3D texture
+// sampled during Kerr-Schild RK4 geodesic raymarching.
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 8) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer VoxelAccumBuf { uint accum[]; };
+layout(rgba16f, set = 0, binding = 1) writeonly uniform image3D u_volume_out;
+
+layout(push_constant) uniform Push {
+    vec4 params; // x = particle_count, y = density_gain, z = unused, w = unused
+} pc;
+
+const int NX = 128;
+const int NY = 32;
+const int NZ = 128;
+
+uint voxel_idx(int x, int y, int z) {
+    return uint((y * NZ + z) * NX + x);
+}
+
+void main() {
+    ivec3 id = ivec3(gl_GlobalInvocationID.xyz);
+    if (id.x >= NX || id.y >= NY || id.z >= NZ) return;
+
+    // 3x3x3 separable-weight Gaussian kernel fuses discrete SPH particles into continuous turbulent plasma
+    const float kW[3] = float[3](0.25, 0.50, 0.25);
+
+    float sum_w = 0.0;
+    float sum_t = 0.0;
+    float kern_sum = 0.0;
+
+    for (int dy = -1; dy <= 1; ++dy) {
+        int iy = id.y + dy;
+        if (iy < 0 || iy >= NY) continue;
+        float wy = kW[dy + 1];
+        for (int dz = -1; dz <= 1; ++dz) {
+            int iz = id.z + dz;
+            if (iz < 0 || iz >= NZ) continue;
+            float wyz = wy * kW[dz + 1];
+            for (int dx = -1; dx <= 1; ++dx) {
+                int ix = id.x + dx;
+                if (ix < 0 || ix >= NX) continue;
+                float kw = wyz * kW[dx + 1];
+                uint base = voxel_idx(ix, iy, iz) * 2u;
+                float d_val = float(accum[base + 0u]) * (1.0 / 128.0);
+                float t_val = float(accum[base + 1u]) * (1.0 / 16.0) * 10.0; // back to Kelvin * weight
+                sum_w += kw * d_val;
+                sum_t += kw * t_val;
+                kern_sum += kw;
+            }
+        }
+    }
+
+    float avg_count = sum_w / max(kern_sum, 1e-5);
+    float temp_K = (sum_w > 1e-4) ? clamp(sum_t / sum_w, 800.0, 40000.0) : 0.0;
+
+    // Normalize density inversely with total particle budget so brightness stays consistent across 4k..200k particles
+    float norm = 24000.0 / max(pc.params.x, 1000.0);
+    float density = avg_count * norm * pc.params.y;
+
+    imageStore(u_volume_out, id, vec4(density, temp_K, 0.0, 0.0));
+}

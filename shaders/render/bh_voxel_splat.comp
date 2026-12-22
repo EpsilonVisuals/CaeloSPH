@@ -1,0 +1,88 @@
+#version 460
+
+// Splat live GPU SPH accretion-disk particles into a 128x128x32 Kerr-Schild 3D voxel accumulator
+// using core Vulkan uint atomicAdd (zero float-atomic extension required).
+
+layout(local_size_x = 256) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer PosMassBuf  { vec4 pos_mass[]; };
+layout(std430, set = 0, binding = 1) readonly buffer VelHBuf     { vec4 vel_h[]; };
+layout(std430, set = 0, binding = 2) readonly buffer ThermoBuf   { vec4 thermo[]; };
+layout(std430, set = 0, binding = 3) readonly buffer MatFlagsBuf { uvec4 mat_flags[]; };
+layout(std430, set = 0, binding = 4) buffer VoxelAccumBuf        { uint accum[]; }; // 2 uints per voxel: [dens_fp, temp_fp]
+
+layout(push_constant) uniform Push {
+    vec4 bh_pos_rs;    // xyz = black hole world pos, w = Schwarzschild radius R_s in sim units
+    vec4 grid_extents; // x = half_extent_xz (Rs), y = half_extent_y (Rs), z = particle_count, w = r_horizon (Rs)
+} pc;
+
+const int NX = 128;
+const int NY = 32;
+const int NZ = 128;
+
+uint voxel_idx(int x, int y, int z) {
+    return uint((y * NZ + z) * NX + x);
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint count = uint(pc.grid_extents.z + 0.5);
+    if (i >= count) return;
+
+    uvec4 mf = mat_flags[i];
+    // Skip invisible dark matter (bit 2 = 4u) and the black hole sink itself (bit 3 = 8u)
+    if ((mf.z & 12u) != 0u) return;
+
+    vec4 pm = pos_mass[i];
+    vec4 th = thermo[i];
+
+    float inv_rs = 1.0 / max(pc.bh_pos_rs.w, 1e-4);
+    vec3 rel = (pm.xyz - pc.bh_pos_rs.xyz) * inv_rs;
+
+    // Right-handed transform from CaeloSPH world (+Z spin) to NPGS Kerr-Schild (+Y spin):
+    // ks.x = +rel.x, ks.y = +rel.z, ks.z = -rel.y
+    vec3 ks = vec3(rel.x, rel.z, -rel.y);
+
+    // Do not splat plasma that has crossed inside the event horizon
+    if (length(ks) < pc.grid_extents.w * 1.08) return;
+
+    float ext_xz = pc.grid_extents.x;
+    float ext_y  = pc.grid_extents.y;
+    vec3 uvw = vec3(
+        (ks.x / ext_xz) * 0.5 + 0.5,
+        (ks.y / ext_y)  * 0.5 + 0.5,
+        (ks.z / ext_xz) * 0.5 + 0.5
+    );
+    if (any(lessThan(uvw, vec3(0.01))) || any(greaterThan(uvw, vec3(0.99)))) return;
+
+    vec3 fc = uvw * vec3(float(NX), float(NY), float(NZ)) - vec3(0.5);
+    ivec3 b0 = ivec3(floor(fc));
+    vec3 f = fc - vec3(b0);
+
+    // Scale particle temperature into fixed-point (units of 10 K)
+    float temp_k = clamp(th.z, 600.0, 45000.0);
+    float temp_scaled = temp_k * 0.1;
+
+    // Trilinear 2x2x2 atomic splat into fixed-point accumulator (scale = 128)
+    for (int dy = 0; dy <= 1; ++dy) {
+        int iy = b0.y + dy;
+        if (iy < 0 || iy >= NY) continue;
+        float wy = (dy == 0) ? (1.0 - f.y) : f.y;
+        for (int dz = 0; dz <= 1; ++dz) {
+            int iz = b0.z + dz;
+            if (iz < 0 || iz >= NZ) continue;
+            float wyz = wy * ((dz == 0) ? (1.0 - f.z) : f.z);
+            for (int dx = 0; dx <= 1; ++dx) {
+                int ix = b0.x + dx;
+                if (ix < 0 || ix >= NX) continue;
+                float w = wyz * ((dx == 0) ? (1.0 - f.x) : f.x);
+                uint w_fp = uint(w * 128.0 + 0.5);
+                if (w_fp == 0u) continue;
+                uint t_fp = uint(w * temp_scaled * 16.0 + 0.5);
+                uint base = voxel_idx(ix, iy, iz) * 2u;
+                atomicAdd(accum[base + 0u], w_fp);
+                atomicAdd(accum[base + 1u], t_fp);
+            }
+        }
+    }
+}

@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg"
+     xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+     width="1254" height="1254" viewBox="0 0 1254 1254"
+     role="img" aria-labelledby="title description">
+  <title id="title">CaeloSPH</title>
+  <desc id="description">Cyan celestial body with a trailing arc of fluid particles and a lilac incoming stream, on a midnight blue app tile.</desc>
+  <defs>
+    <radialGradient id="navy" cx="0.56" cy="0.45" r="0.77">
+      <stop offset="0" stop-color="#090f3d"/>
+      <stop offset="1" stop-color="#050521"/>
+    </radialGradient>
+    <linearGradient id="cyan" gradientUnits="userSpaceOnUse" x1="460" y1="340" x2="775" y2="995">
+      <stop offset="0" stop-color="#8cecf3"/>
+      <stop offset="1" stop-color="#61cfea"/>
+    </linearGradient>
+    <linearGradient id="lilac" gradientUnits="userSpaceOnUse" x1="250" y1="340" x2="465" y2="500">
+      <stop offset="0" stop-color="#deb5fa"/>
+      <stop offset="1" stop-color="#e6acf8"/>
+    </linearGradient>
+  </defs>
+
+  <g id="background-layer" inkscape:groupmode="layer" inkscape:label="01 Background">
+    <rect id="navy-tile" x="83" y="97" width="1080" height="1080" rx="261" fill="url(#navy)"/>
+  </g>
+
+  <g id="core-layer" inkscape:groupmode="layer" inkscape:label="02 Cyan body">
+    <path id="cyan-body" fill="url(#cyan)"
+          d="M 530,422
+             C 576,378 635,354 703,354
+             C 844,354 959,469 959,611
+             C 959,753 844,868 703,868
+             C 623,868 556,834 529,793
+             C 516,773 519,750 501,729
+             C 477,700 464,717 452,733
+             C 429,764 385,764 360,742
+             C 335,720 340,680 358,653
+             C 376,626 411,617 438,635
+             C 450,642 462,657 468,653
+             C 478,647 485,627 470,610
+             C 457,594 428,609 421,588
+             C 413,566 432,547 455,533
+             C 475,522 495,516 513,510
+             C 548,495 557,462 530,422 Z"/>
+  </g>
+
+  <g id="tail-layer" inkscape:groupmode="layer" inkscape:label="03 Cyan tidal particles" fill="url(#cyan)">
+    <circle id="tail-01" cx="466" cy="817" r="57"/>
+    <circle id="tail-02" cx="556" cy="895" r="46"/>
+    <circle id="tail-03" cx="648" cy="935" r="36"/>
+    <circle id="tail-04" cx="730" cy="954" r="26"/>
+    <circle id="tail-05" cx="805" cy="957" r="18"/>
+    <circle id="tail-06" cx="867" cy="948" r="12"/>
+  </g>
+
+  <g id="incoming-layer" inkscape:groupmode="layer" inkscape:label="04 Lilac incoming particles" fill="url(#lilac)">
+    <circle id="incoming-01" cx="262" cy="355" r="14"/>
+    <circle id="incoming-02" cx="319" cy="369" r="22"/>
+    <circle id="incoming-03" cx="385" cy="392" r="32"/>
+    <circle id="incoming-04" cx="465" cy="447" r="53"/>
+  </g>
+</svg>

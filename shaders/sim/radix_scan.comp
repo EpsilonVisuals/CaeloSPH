@@ -1,0 +1,77 @@
+#version 460
+
+layout(local_size_x = 256) in;
+
+layout(std430, set = 0, binding = 0) buffer DataBuf     { uint data[]; };
+layout(std430, set = 0, binding = 1) buffer BlockSumBuf { uint block_sums[]; };
+
+layout(push_constant) uniform Push {
+    uint count;
+    uint stage; // 0 = per-block scan + write block_sums, 1 = scan block_sums, 2 = add block_sums back
+} pc;
+
+shared uint s_buf[512];
+
+void blelloch_scan_512(uint lid) {
+    uint offset = 1u;
+    for (uint d = 256u; d > 0u; d >>= 1u) {
+        barrier();
+        if (lid < d) {
+            uint ai = offset * (2u * lid + 1u) - 1u;
+            uint bi = offset * (2u * lid + 2u) - 1u;
+            s_buf[bi] += s_buf[ai];
+        }
+        offset <<= 1u;
+    }
+    barrier();
+    if (lid == 0u) s_buf[511u] = 0u;
+    for (uint d = 1u; d < 512u; d <<= 1u) {
+        offset >>= 1u;
+        barrier();
+        if (lid < d) {
+            uint ai = offset * (2u * lid + 1u) - 1u;
+            uint bi = offset * (2u * lid + 2u) - 1u;
+            uint t = s_buf[ai];
+            s_buf[ai] = s_buf[bi];
+            s_buf[bi] += t;
+        }
+    }
+    barrier();
+}
+
+void main() {
+    uint lid = gl_LocalInvocationID.x;
+    uint wg  = gl_WorkGroupID.x;
+
+    if (pc.stage == 0u) {
+        uint base = wg * 512u;
+        uint i0 = base + lid;
+        uint i1 = base + lid + 256u;
+        uint v0 = (i0 < pc.count) ? data[i0] : 0u;
+        uint v1 = (i1 < pc.count) ? data[i1] : 0u;
+        s_buf[lid]        = v0;
+        s_buf[lid + 256u] = v1;
+        blelloch_scan_512(lid);
+
+        if (i0 < pc.count) data[i0] = s_buf[lid];
+        if (i1 < pc.count) data[i1] = s_buf[lid + 256u];
+        if (lid == 255u) {
+            block_sums[wg] = s_buf[511u] + v1;
+        }
+    } else if (pc.stage == 1u) {
+        uint i0 = lid;
+        uint i1 = lid + 256u;
+        s_buf[lid]        = (i0 < pc.count) ? block_sums[i0] : 0u;
+        s_buf[lid + 256u] = (i1 < pc.count) ? block_sums[i1] : 0u;
+        blelloch_scan_512(lid);
+        if (i0 < pc.count) block_sums[i0] = s_buf[lid];
+        if (i1 < pc.count) block_sums[i1] = s_buf[lid + 256u];
+    } else {
+        uint base = wg * 512u;
+        uint add = block_sums[wg];
+        uint i0 = base + lid;
+        uint i1 = base + lid + 256u;
+        if (i0 < pc.count) data[i0] += add;
+        if (i1 < pc.count) data[i1] += add;
+    }
+}

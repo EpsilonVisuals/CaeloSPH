@@ -1,0 +1,83 @@
+#version 460
+#include "../common/eos.glsl"
+
+// Karras (2012) parallel LBVH over M = ceil(N / 32) Morton-contiguous leaf clusters.
+// Internal nodes live at nodes[0 .. M-2]; leaf cluster summaries live at nodes[M-1 .. 2*M-2].
+
+layout(local_size_x = 256) in;
+
+layout(std140, set = 0, binding = 0) uniform ParamsUBO { SimParams params; };
+layout(std430, set = 0, binding = 1) readonly buffer SortedKeys { uint keys[]; };
+layout(std430, set = 0, binding = 2) buffer NodeBuf { LbvhNode nodes[]; };
+layout(std430, set = 0, binding = 3) writeonly buffer LeafParentBuf { uint leaf_parent[]; };
+
+int clz_u32(uint x) {
+    return (x == 0u) ? 32 : (31 - findMSB(x));
+}
+
+int delta(int i, int j, int m) {
+    if (j < 0 || j >= m) return -1;
+    uint ki = keys[uint(i) << CLUSTER_SHIFT];
+    uint kj = keys[uint(j) << CLUSTER_SHIFT];
+    if (ki != kj) return clz_u32(ki ^ kj);
+    return 32 + clz_u32(uint(i) ^ uint(j));
+}
+
+void main() {
+    int m = int((params.count + CLUSTER_SIZE - 1u) >> CLUSTER_SHIFT);
+    int i = int(gl_GlobalInvocationID.x);
+    if (m < 2 || i >= m - 1) return;
+
+    int d = (delta(i, i + 1, m) - delta(i, i - 1, m)) >= 0 ? 1 : -1;
+    int delta_min = delta(i, i - d, m);
+
+    int lmax = 2;
+    while (delta(i, i + lmax * d, m) > delta_min) {
+        lmax <<= 1;
+    }
+
+    int l = 0;
+    for (int t = lmax >> 1; t >= 1; t >>= 1) {
+        if (delta(i, i + (l + t) * d, m) > delta_min) {
+            l += t;
+        }
+    }
+
+    int j = i + l * d;
+    int delta_node = delta(i, j, m);
+
+    int s = 0;
+    int t = l;
+    do {
+        t = (t + 1) >> 1;
+        if (delta(i, i + (s + t) * d, m) > delta_node) {
+            s += t;
+        }
+    } while (t > 1);
+
+    int gamma = i + s * d + min(d, 0);
+    int lo = min(i, j);
+    int hi = max(i, j);
+
+    uint left_child  = (lo == gamma)     ? (uint(gamma) | LEAF_BIT)     : uint(gamma);
+    uint right_child = (hi == gamma + 1) ? (uint(gamma + 1) | LEAF_BIT) : uint(gamma + 1);
+
+    nodes[i].children_meta.x = left_child;
+    nodes[i].children_meta.y = right_child;
+    nodes[i].children_meta.w = 0u; // reset visit counter for bottom-up pass
+    if (i == 0) {
+        nodes[0].children_meta.z = INVALID_NODE;
+    }
+
+    if ((left_child & LEAF_BIT) != 0u) {
+        leaf_parent[left_child & ~LEAF_BIT] = uint(i);
+    } else {
+        nodes[left_child].children_meta.z = uint(i);
+    }
+
+    if ((right_child & LEAF_BIT) != 0u) {
+        leaf_parent[right_child & ~LEAF_BIT] = uint(i);
+    } else {
+        nodes[right_child].children_meta.z = uint(i);
+    }
+}

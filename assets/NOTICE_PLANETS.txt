@@ -1,0 +1,10 @@
+Planetary Surface Textures (2048x1024 equirectangular PNG)
+----------------------------------------------------------
+- earth_2k.png, mercury_2k.png, mars_2k.png:
+  Derived from Solar System Scope / INOVE textures (https://www.solarsystemscope.com/textures/),
+  licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).
+  Earth clouds composited from NASA Blue Marble Next Generation cloud layer (Public Domain).
+- moon_2k.png:
+  Derived from NASA's Scientific Visualization Studio / LROC WAC Color Mosaic (Public Domain).
+- jupiter_2k.png:
+  Derived from NASA / JPL-Caltech / SSI / SwRI / MSSS / ASI / INAF / JIRAM / Bjorn Jonsson (CC BY 3.0).

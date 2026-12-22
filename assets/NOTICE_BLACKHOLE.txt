@@ -1,0 +1,18 @@
+Kerr Black Hole Geodesic Raytracer Attribution
+==============================================
+
+The Cartesian Kerr-Schild general relativistic RK4 geodesic integrator,
+curved-spacetime observer tetrad initialization, null Hamiltonian constraint
+correction, Kerr circular frequency shift, and Kelvin-to-RGB blackbody model in
+shaders/render/blackhole_kerr.frag are adapted under the GNU General Public
+License v3.0 (GPL-3.0) from:
+
+  NPGS (baopinshui/NPGS)
+  https://github.com/baopinshui/NPGS
+  Source file: NPGS/Sources/Engine/Shaders/BlackHole_common.glsl
+  License: GNU General Public License v3.0 (GPL-3.0)
+
+In CaeloSPH, the NPGS Kerr-Schild RK4 core is coupled to real-time GPU SPH
+accretion-disk particle data via a 3D density/temperature voxel splatting pass
+(bh_voxel_splat.comp + bh_voxel_resolve.comp) and the NASA SVS Deep Star Maps
+2020 2K skybox.

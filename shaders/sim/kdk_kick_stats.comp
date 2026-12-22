@@ -1,0 +1,137 @@
+#version 460
+#include "../common/eos.glsl"
+
+layout(local_size_x = 256) in;
+
+struct WorkgroupStats {
+    vec4 mom_ek;      // xyz = momentum, w = kinetic energy
+    vec4 ang_ep;      // xyz = angular momentum, w = potential energy
+    vec4 eth_dt_vmax; // x = thermal energy, y = min_dt, z = max_speed, w = max_radius
+    uvec4 rad_hist0;  // 16 radius histogram bins (0..4 R_ref)
+    uvec4 rad_hist1;
+    uvec4 rad_hist2;
+    uvec4 rad_hist3;
+    uvec4 spd_hist0;  // 16 speed histogram bins (0..2.5 V_ref)
+    uvec4 spd_hist1;
+    uvec4 spd_hist2;
+    uvec4 spd_hist3;
+};
+
+layout(std140, set = 0, binding = 0) uniform ParamsUBO { SimParams params; };
+layout(std430, set = 0, binding = 1) readonly buffer PosMassBuf { vec4 pos_mass[]; };
+layout(std430, set = 0, binding = 2) buffer VelHBuf             { vec4 vel_h[]; };
+layout(std430, set = 0, binding = 3) buffer ThermoBuf           { vec4 thermo[]; };
+layout(std430, set = 0, binding = 4) readonly buffer MatBuf     { uvec4 mat_flags[]; };
+layout(std430, set = 0, binding = 5) readonly buffer AccelBuf   { vec4 accel_dudt[]; };
+layout(std430, set = 0, binding = 6) readonly buffer AuxSphBuf  { vec4 aux_sph[]; };
+layout(std430, set = 0, binding = 7) writeonly buffer StatsBuf  { WorkgroupStats wg_stats[]; };
+
+layout(push_constant) uniform Push {
+    uint do_kick;        // 0 = initial stats only, 1 = complete KDK second half-kick
+    float relax_damping; // 1.0 = normal physics, < 1.0 (e.g. 0.82) = damped hydrostatic relaxation (dudt=0)
+} pc;
+
+shared vec4 s_mom_ek[256];
+shared vec4 s_ang_ep[256];
+shared vec4 s_misc[256]; // x = eth, y = min_dt, z = max_speed, w = max_r
+shared uint s_rad_hist[16];
+shared uint s_spd_hist[16];
+
+void main() {
+    uint lid = gl_LocalInvocationID.x;
+    uint i   = gl_GlobalInvocationID.x;
+
+    if (lid < 16u) {
+        s_rad_hist[lid] = 0u;
+        s_spd_hist[lid] = 0u;
+    }
+
+    vec4 mom_ek = vec4(0.0);
+    vec4 ang_ep = vec4(0.0);
+    vec4 misc   = vec4(0.0, 1e6, 0.0, 0.0);
+
+    if (i < params.count) {
+        vec4 pm = pos_mass[i];
+        vec4 vh = vel_h[i];
+        vec4 th = thermo[i];
+        vec4 ad = accel_dudt[i];
+        vec4 aux = aux_sph[i];
+
+        vec3 v = vh.xyz;
+        float u = th.y;
+        if (pc.do_kick != 0u) {
+            v += 0.5 * params.dt * ad.xyz;
+            if (pc.relax_damping < 0.999) {
+                // Hydrostatic relaxation: damp spurious velocities & hold internal energy isothermal
+                v *= pc.relax_damping;
+            } else {
+                u = max(1e-5, u + 0.5 * params.dt * ad.w);
+            }
+            vel_h[i].xyz = v;
+            th.y = u;
+            if (params.enable_sph != 0u && (mat_flags[i].z & 8u) == 0u) {
+                vec3 eos = evaluate_eos_gpu(mat_flags[i].x, th.x, u,
+                    params.density_scale_si, params.energy_scale_si,
+                    params.pressure_scale_si, params.velocity_scale_si);
+                th.z = eos.z;
+                th.w = eos.x;
+            }
+            thermo[i] = th;
+        }
+
+        float m = pm.w;
+        float v2 = dot(v, v);
+        float speed = sqrt(v2);
+        float radius = length(pm.xyz);
+
+        mom_ek = vec4(m * v, 0.5 * m * v2);
+        ang_ep = vec4(m * cross(pm.xyz, v), 0.5 * m * aux.w);
+
+        float a_mag = length(ad.xyz);
+        float cs = max(aux.y, 0.05);
+        float dt_cfl = (params.enable_sph != 0u)
+            ? (params.cfl_factor * vh.w / (cs + 0.6 * params.alpha_visc * cs + 0.25 * speed))
+            : 1e3;
+        float dt_acc = params.cfl_factor * sqrt(max(vh.w, 1e-3) / max(a_mag, 1e-4));
+        float dt_i = clamp(min(dt_cfl, dt_acc), 5e-4, 0.08);
+
+        misc = vec4(m * u, dt_i, speed, radius);
+
+        uint r_bin = min(15u, uint((radius / 4.0) * 16.0));
+        uint s_bin = min(15u, uint((speed / 2.5) * 16.0));
+        atomicAdd(s_rad_hist[r_bin], 1u);
+        atomicAdd(s_spd_hist[s_bin], 1u);
+    }
+
+    s_mom_ek[lid] = mom_ek;
+    s_ang_ep[lid] = ang_ep;
+    s_misc[lid]   = misc;
+    barrier();
+
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (lid < s) {
+            s_mom_ek[lid] += s_mom_ek[lid + s];
+            s_ang_ep[lid] += s_ang_ep[lid + s];
+            s_misc[lid].x += s_misc[lid + s].x;
+            s_misc[lid].y  = min(s_misc[lid].y, s_misc[lid + s].y);
+            s_misc[lid].z  = max(s_misc[lid].z, s_misc[lid + s].z);
+            s_misc[lid].w  = max(s_misc[lid].w, s_misc[lid + s].w);
+        }
+        barrier();
+    }
+
+    if (lid == 0u) {
+        uint wg = gl_WorkGroupID.x;
+        wg_stats[wg].mom_ek      = s_mom_ek[0];
+        wg_stats[wg].ang_ep      = s_ang_ep[0];
+        wg_stats[wg].eth_dt_vmax = s_misc[0];
+        wg_stats[wg].rad_hist0   = uvec4(s_rad_hist[0],  s_rad_hist[1],  s_rad_hist[2],  s_rad_hist[3]);
+        wg_stats[wg].rad_hist1   = uvec4(s_rad_hist[4],  s_rad_hist[5],  s_rad_hist[6],  s_rad_hist[7]);
+        wg_stats[wg].rad_hist2   = uvec4(s_rad_hist[8],  s_rad_hist[9],  s_rad_hist[10], s_rad_hist[11]);
+        wg_stats[wg].rad_hist3   = uvec4(s_rad_hist[12], s_rad_hist[13], s_rad_hist[14], s_rad_hist[15]);
+        wg_stats[wg].spd_hist0   = uvec4(s_spd_hist[0],  s_spd_hist[1],  s_spd_hist[2],  s_spd_hist[3]);
+        wg_stats[wg].spd_hist1   = uvec4(s_spd_hist[4],  s_spd_hist[5],  s_spd_hist[6],  s_spd_hist[7]);
+        wg_stats[wg].spd_hist2   = uvec4(s_spd_hist[8],  s_spd_hist[9],  s_spd_hist[10], s_spd_hist[11]);
+        wg_stats[wg].spd_hist3   = uvec4(s_spd_hist[12], s_spd_hist[13], s_spd_hist[14], s_spd_hist[15]);
+    }
+}

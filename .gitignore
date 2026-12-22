@@ -1,0 +1,15 @@
+build/
+out/
+.deps/
+.vs/
+*.user
+*.suo
+*.log
+*.dmp
+state/
+dist/
+captures/
+snapshots/
+__pycache__/
+*.pyc
+/tools

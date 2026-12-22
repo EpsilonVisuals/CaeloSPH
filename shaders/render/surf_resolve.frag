@@ -1,0 +1,257 @@
+#version 460
+#include "../common/eos.glsl"
+
+layout(set = 0, binding = 0) uniform sampler2D      u_depth_smooth;
+layout(set = 0, binding = 1) uniform usampler2D     u_meta;
+layout(set = 0, binding = 2) uniform sampler2D      u_attr_uv;
+layout(set = 0, binding = 3) uniform sampler2D      u_attr_phys;
+layout(set = 0, binding = 4) uniform sampler2DArray u_planet_maps;
+layout(set = 0, binding = 5) readonly buffer PosMassBuf { vec4 pos_mass[]; };
+layout(set = 0, binding = 6) readonly buffer NodeBuf    { LbvhNode nodes[]; };
+
+layout(push_constant) uniform Push {
+    vec4 cam_pos_tan;    // xyz = camera world pos, w = tan(fov/2)
+    vec4 cam_right_asp;  // xyz = camera right, w = aspect
+    vec4 cam_up_exp;     // xyz = camera up, w = exposure
+    vec4 cam_fwd_near;   // xyz = camera forward, w = znear
+    vec4 sun_dir_far;    // xyz = sun dir (unit), w = zfar
+    vec4 flags_mode;     // x = color_mode, y = particle_count, z = has_planet_maps, w = shadow_enabled
+} pc;
+
+layout(location = 0) in vec2 v_ndc;
+layout(location = 0) out vec4 out_color;
+
+vec3 linear_to_srgb(vec3 c) {
+    c = max(c, vec3(0.0));
+    vec3 lo = c * 12.92;
+    vec3 hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
+    return mix(lo, hi, step(vec3(0.0031308), c));
+}
+
+vec3 blackbody(float kelvin) {
+    float t = clamp((kelvin - 900.0) / 8500.0, 0.0, 1.0);
+    vec3 c0 = vec3(0.85, 0.14, 0.02);
+    vec3 c1 = vec3(1.00, 0.48, 0.08);
+    vec3 c2 = vec3(1.00, 0.88, 0.55);
+    vec3 c3 = vec3(0.82, 0.92, 1.00);
+    if (t < 0.30) return mix(c0, c1, t / 0.30);
+    if (t < 0.65) return mix(c1, c2, (t - 0.30) / 0.35);
+    return mix(c2, c3, (t - 0.65) / 0.35);
+}
+
+vec3 viridis(float t) {
+    t = clamp(t, 0.0, 1.0);
+    vec3 a = vec3(0.11, 0.14, 0.44);
+    vec3 b = vec3(0.18, 0.72, 0.85);
+    vec3 c = vec3(0.96, 0.91, 0.42);
+    return (t < 0.5) ? mix(a, b, t * 2.0) : mix(b, c, (t - 0.5) * 2.0);
+}
+
+vec3 reconstruct_rel_pos(ivec2 px, ivec2 dims, float z) {
+    vec2 ndc = ((vec2(px) + 0.5) / vec2(dims)) * 2.0 - 1.0;
+    vec3 ray = pc.cam_fwd_near.xyz
+             + pc.cam_right_asp.xyz * (ndc.x * pc.cam_right_asp.w * pc.cam_pos_tan.w)
+             - pc.cam_up_exp.xyz    * (ndc.y * pc.cam_pos_tan.w);
+    return ray * z;
+}
+
+bool ray_aabb_hit(vec3 ro, vec3 inv_rd, vec3 bmin, vec3 bmax, float t_min, float t_max) {
+    vec3 t0 = (bmin - ro) * inv_rd;
+    vec3 t1 = (bmax - ro) * inv_rd;
+    vec3 lo = min(t0, t1);
+    vec3 hi = max(t0, t1);
+    float tn = max(t_min, max(lo.x, max(lo.y, lo.z)));
+    float tf = min(t_max, min(hi.x, min(hi.y, hi.z)));
+    return tf >= tn;
+}
+
+// Fast LBVH eclipse shadow ray (Mercury casting shadow onto Earth & impact plumes casting shadows!)
+float trace_sun_shadow(vec3 world_pos, vec3 sun_dir) {
+    uint n_count = uint(pc.flags_mode.y + 0.5);
+    if (pc.flags_mode.w < 0.5 || n_count < 2u) return 1.0;
+
+    vec3 inv_rd = 1.0 / mix(sun_dir, vec3(1e-6), lessThan(abs(sun_dir), vec3(1e-6)));
+    float t_min = 0.22; // skip local self-surface neighborhood
+    float t_max = 60.0;
+    float occ = 0.0;
+
+    uint num_clusters = (n_count + CLUSTER_SIZE - 1u) >> CLUSTER_SHIFT;
+    uint leaf_base = (num_clusters > 1u) ? (num_clusters - 1u) : 0u;
+
+    uint stack[48];
+    int sp = 0;
+    stack[sp++] = (num_clusters > 1u) ? 0u : LEAF_BIT;
+    int steps = 0;
+
+    while (sp > 0 && steps < 96) {
+        ++steps;
+        uint ref = stack[--sp];
+        if ((ref & LEAF_BIT) != 0u) {
+            uint c = ref & ~LEAF_BIT;
+            uint lidx = leaf_base + c;
+            vec3 lbmin = nodes[lidx].aabb_min_h.xyz - vec3(0.08);
+            vec3 lbmax = nodes[lidx].aabb_max_pad.xyz + vec3(0.08);
+            if (!ray_aabb_hit(world_pos, inv_rd, lbmin, lbmax, t_min, t_max)) continue;
+            uint start = c << CLUSTER_SHIFT;
+            uint end = min(n_count, start + CLUSTER_SIZE);
+            for (uint j = start; j < end; ++j) {
+                vec3 pj = pos_mass[j].xyz;
+                vec3 d = pj - world_pos;
+                float proj = dot(d, sun_dir);
+                if (proj > t_min && proj < t_max) {
+                    vec3 perp = d - sun_dir * proj;
+                    float dist2 = dot(perp, perp);
+                    float r_occ = 0.075;
+                    if (dist2 < r_occ * r_occ) {
+                        occ += 0.45 * (1.0 - dist2 / (r_occ * r_occ));
+                        if (occ >= 0.96) return 0.04;
+                    }
+                }
+            }
+        } else {
+            vec3 bmin = nodes[ref].aabb_min_h.xyz - vec3(0.08);
+            vec3 bmax = nodes[ref].aabb_max_pad.xyz + vec3(0.08);
+            if (ray_aabb_hit(world_pos, inv_rd, bmin, bmax, t_min, t_max)) {
+                uvec2 ch = nodes[ref].children_meta.xy;
+                if (sp < 46) {
+                    stack[sp++] = ch.x;
+                    stack[sp++] = ch.y;
+                }
+            }
+        }
+    }
+    return clamp(1.0 - occ, 0.04, 1.0);
+}
+
+void main() {
+    ivec2 dims = textureSize(u_depth_smooth, 0);
+    ivec2 px = ivec2(gl_FragCoord.xy);
+
+    float z = texelFetch(u_depth_smooth, px, 0).r;
+    if (z <= 0.0) discard;
+
+    // Write exact smoothed depth to swapchain depth buffer so Grid & Thermal Plumes occlude cleanly!
+    float zn = pc.cam_fwd_near.w;
+    float zf = pc.sun_dir_far.w;
+    float a = zf / (zf - zn);
+    float b = -(zf * zn) / (zf - zn);
+    gl_FragDepth = clamp(a + b / z, 0.0, 1.0);
+
+    uint meta   = texelFetch(u_meta, px, 0).r;
+    uint tex_id = meta & 0xFFu;
+    uint body_id = (meta >> 8u) & 0xFFu;
+    uint mat_id = (meta >> 16u) & 0xFFu;
+
+    vec4 uv_w = texelFetch(u_attr_uv, px, 0);
+    vec4 ph_w = texelFetch(u_attr_phys, px, 0);
+    float inv_w = 1.0 / max(uv_w.w, 1e-5);
+    vec3 init_dir = normalize(uv_w.xyz * inv_w + vec3(1e-6));
+    vec4 phys = ph_w * inv_w;
+
+    float temp_K  = phys.x;
+    float speed   = phys.y;
+    float density = phys.z;
+    float shell   = phys.w;
+
+    // Reconstruct smooth 3D surface normal from bilateral-filtered depth via edge-aware finite differences
+    vec3 P = reconstruct_rel_pos(px, dims, z);
+    ivec2 px_r = min(px + ivec2(1, 0), dims - 1);
+    ivec2 px_l = max(px - ivec2(1, 0), ivec2(0));
+    ivec2 px_d = min(px + ivec2(0, 1), dims - 1);
+    ivec2 px_u = max(px - ivec2(0, 1), ivec2(0));
+
+    float zr = texelFetch(u_depth_smooth, px_r, 0).r;
+    float zl = texelFetch(u_depth_smooth, px_l, 0).r;
+    float zd = texelFetch(u_depth_smooth, px_d, 0).r;
+    float zu = texelFetch(u_depth_smooth, px_u, 0).r;
+
+    bool ok_r = (zr > 0.0) && (((texelFetch(u_meta, px_r, 0).r >> 8u) & 0xFFu) == body_id);
+    bool ok_l = (zl > 0.0) && (((texelFetch(u_meta, px_l, 0).r >> 8u) & 0xFFu) == body_id);
+    bool ok_d = (zd > 0.0) && (((texelFetch(u_meta, px_d, 0).r >> 8u) & 0xFFu) == body_id);
+    bool ok_u = (zu > 0.0) && (((texelFetch(u_meta, px_u, 0).r >> 8u) & 0xFFu) == body_id);
+
+    vec3 dpdx;
+    if (ok_r && ok_l && abs(zr - z) < 0.25 && abs(zl - z) < 0.25) {
+        dpdx = (reconstruct_rel_pos(px_r, dims, zr) - reconstruct_rel_pos(px_l, dims, zl)) * 0.5;
+    } else if (ok_r && abs(zr - z) < 0.25) {
+        dpdx = reconstruct_rel_pos(px_r, dims, zr) - P;
+    } else if (ok_l && abs(zl - z) < 0.25) {
+        dpdx = P - reconstruct_rel_pos(px_l, dims, zl);
+    } else {
+        dpdx = pc.cam_right_asp.xyz;
+    }
+
+    vec3 dpdy;
+    if (ok_d && ok_u && abs(zd - z) < 0.25 && abs(zu - z) < 0.25) {
+        dpdy = (reconstruct_rel_pos(px_d, dims, zd) - reconstruct_rel_pos(px_u, dims, zu)) * 0.5;
+    } else if (ok_d && abs(zd - z) < 0.25) {
+        dpdy = reconstruct_rel_pos(px_d, dims, zd) - P;
+    } else if (ok_u && abs(zu - z) < 0.25) {
+        dpdy = P - reconstruct_rel_pos(px_u, dims, zu);
+    } else {
+        dpdy = -pc.cam_up_exp.xyz;
+    }
+
+    // Vulkan screen Y points down -> cross(dpdy, dpdx) points toward viewer
+    vec3 N_geom = normalize(cross(dpdy, dpdx) + vec3(1e-7));
+    vec3 V = normalize(-P);
+    if (dot(N_geom, V) < 0.0) N_geom = -N_geom;
+
+    // Gentle blend with advected spherical normal only at extreme grazing silhouettes for stability
+    vec3 N = normalize(mix(N_geom, init_dir, 0.12));
+
+    uint mode = uint(pc.flags_mode.x + 0.5);
+    vec3 albedo = vec3(0.5);
+
+    if (mode == 0u) {
+        if (shell < 0.78) {
+            // Exposed deep mantle / iron core revealed after crust is ripped open
+            albedo = (mat_id == 1u) ? vec3(0.28, 0.24, 0.22) : vec3(0.18, 0.13, 0.10);
+        } else if (pc.flags_mode.z > 0.5 && tex_id < 5u) {
+            // Sample REAL 2K equirectangular planet texture (linear via R8G8B8A8_SRGB!)
+            float u_tex = fract(atan(init_dir.y, init_dir.x) * (0.5 / PI) + 0.5);
+            float v_tex = acos(clamp(init_dir.z, -1.0, 1.0)) / PI;
+            albedo = textureLod(u_planet_maps, vec3(u_tex, v_tex, float(tex_id)), 0.0).rgb;
+        } else {
+            albedo = vec3(0.35, 0.52, 0.72);
+        }
+    } else if (mode == 1u) {
+        albedo = blackbody(temp_K);
+    } else if (mode == 2u) {
+        albedo = viridis(speed / 1.8);
+    } else if (mode == 3u) {
+        albedo = viridis((log(max(density, 1e-4)) + 3.0) / 4.0);
+    } else {
+        if (mat_id == 0u)      albedo = vec3(0.22, 0.65, 0.85);
+        else if (mat_id == 1u) albedo = vec3(0.85, 0.45, 0.16);
+        else if (mat_id == 2u) albedo = vec3(0.60, 0.85, 0.98);
+        else                   albedo = vec3(0.75, 0.45, 0.92);
+    }
+
+    vec3 L = normalize(pc.sun_dir_far.xyz);
+    float ndotl = dot(N, L);
+    float shadow = (ndotl > -0.05) ? trace_sun_shadow(pc.cam_pos_tan.xyz + P + N * 0.03, L) : 1.0;
+
+    // Soft planetary terminator + ambient space fill
+    float diffuse = smoothstep(-0.08, 0.92, ndotl) * shadow;
+    vec3 lit = albedo * (0.018 + diffuse * 1.25);
+
+    // Subtle ocean specular & Rayleigh blue atmospheric rim on Earth
+    if (mode == 0u && tex_id == 0u && shell > 0.80) {
+        vec3 H = normalize(L + V);
+        float blue_ocean = clamp((albedo.b - max(albedo.r, albedo.g)) * 4.5, 0.0, 1.0);
+        float spec = pow(max(dot(N, H), 0.0), 42.0) * blue_ocean * diffuse * 0.45;
+        float rim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.2) * smoothstep(-0.15, 0.45, ndotl) * shadow;
+        lit += vec3(0.95, 0.97, 1.0) * spec + vec3(0.18, 0.48, 0.95) * rim * 0.65;
+    }
+
+    // Shock-heated molten crust & magma incandescent glow (silicate rocks begin glowing red > ~1250 K)
+    float hot_start = (shell > 0.78) ? 1250.0 : 4800.0;
+    float glow_t = smoothstep(hot_start, hot_start + 3400.0, temp_K);
+    vec3 emission = blackbody(temp_K) * glow_t * (1.2 + 2.8 * glow_t);
+
+    vec3 hdr = (lit + emission) * pc.cam_up_exp.w;
+    // Filmic AgX-inspired shoulder roll-off + linear -> sRGB display encoding
+    vec3 mapped = hdr / (vec3(1.0) + hdr * 0.30);
+    out_color = vec4(linear_to_srgb(mapped), 1.0);
+}

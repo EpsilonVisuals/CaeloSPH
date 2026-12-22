@@ -1,0 +1,61 @@
+#version 460
+#include "../common/eos.glsl"
+
+layout(local_size_x = 256) in;
+
+layout(std140, set = 0, binding = 0) uniform ParamsUBO {
+    SimParams params;
+};
+layout(std430, set = 0, binding = 1) readonly buffer KeysIn  { uint keys_in[]; };
+layout(std430, set = 0, binding = 2) readonly buffer ValsIn  { uint vals_in[]; };
+layout(std430, set = 0, binding = 3) readonly buffer HistBuf { uint hist[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer KeysOut { uint keys_out[]; };
+layout(std430, set = 0, binding = 5) writeonly buffer ValsOut { uint vals_out[]; };
+
+layout(push_constant) uniform Push {
+    uint shift;
+} pc;
+
+shared uint s_digit[256];
+shared uint s_scan[256];
+shared uint s_global_off[16];
+
+void main() {
+    uint lid = gl_LocalInvocationID.x;
+    uint gid = gl_GlobalInvocationID.x;
+    uint wg  = gl_WorkGroupID.x;
+
+    bool valid = (gid < params.count);
+    uint key = valid ? keys_in[gid] : 0xFFFFFFFFu;
+    uint val = valid ? vals_in[gid] : 0u;
+    uint digit = valid ? ((key >> pc.shift) & 0xFu) : 16u;
+
+    s_digit[lid] = digit;
+    if (lid < 16u) {
+        s_global_off[lid] = hist[lid * params.num_groups + wg];
+    }
+    barrier();
+
+    // Stable local rank for each 4-bit bucket via inclusive scan over 256 threads
+    uint local_rank = 0u;
+    for (uint b = 0u; b < 16u; ++b) {
+        s_scan[lid] = (digit == b) ? 1u : 0u;
+        barrier();
+        for (uint step = 1u; step < 256u; step <<= 1u) {
+            uint add = (lid >= step) ? s_scan[lid - step] : 0u;
+            barrier();
+            s_scan[lid] += add;
+            barrier();
+        }
+        if (digit == b) {
+            local_rank = s_scan[lid] - 1u;
+        }
+        barrier();
+    }
+
+    if (valid) {
+        uint dst = s_global_off[digit] + local_rank;
+        keys_out[dst] = key;
+        vals_out[dst] = val;
+    }
+}

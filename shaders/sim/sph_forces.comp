@@ -1,0 +1,158 @@
+#version 460
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_vote  : require
+#include "../common/eos.glsl"
+
+// Subgroup-collective symmetrized SPH pressure, Monaghan artificial viscosity, and thermal conduction
+// over 16-particle Morton leaf clusters. Zero workgroup barriers, exact per-particle subgroupAny()
+// AABB culling, shared-memory leaf tile broadcasts.
+
+layout(local_size_x = 128) in;
+
+layout(std140, set = 0, binding = 0) uniform ParamsUBO { SimParams params; };
+layout(std430, set = 0, binding = 1) readonly buffer PosMassBuf { vec4 pos_mass[]; };
+layout(std430, set = 0, binding = 2) readonly buffer VelHBuf    { vec4 vel_h[]; };
+layout(std430, set = 0, binding = 3) readonly buffer ThermoBuf  { vec4 thermo[]; };
+layout(std430, set = 0, binding = 4) readonly buffer NodeBuf    { LbvhNode nodes[]; };
+layout(std430, set = 0, binding = 5) readonly buffer AuxSphBuf  { vec4 aux_sph[]; };
+layout(std430, set = 0, binding = 6) buffer AccelBuf            { vec4 accel_dudt[]; };
+
+shared uint s_stack[8][48];
+shared vec4 s_leaf_pm[8][CLUSTER_SIZE];
+shared vec4 s_leaf_vh[8][CLUSTER_SIZE];
+shared vec4 s_leaf_th[8][CLUSTER_SIZE];
+shared vec2 s_leaf_aux[8][CLUSTER_SIZE];
+
+void main() {
+    if (params.enable_sph == 0u || params.count < 2u) return;
+
+    uint i    = gl_GlobalInvocationID.x;
+    uint sg   = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    bool in_bounds = (i < params.count);
+
+    vec4 pmi  = in_bounds ? pos_mass[i] : vec4(0.0);
+    vec4 vhi  = in_bounds ? vel_h[i]    : vec4(0.0);
+    vec4 thi  = in_bounds ? thermo[i]   : vec4(0.0, 0.0, 0.0, -1.0);
+    vec4 auxi = in_bounds ? aux_sph[i]  : vec4(0.0);
+
+    bool is_valid = in_bounds && (thi.w >= 0.0);
+    if (!subgroupAny(is_valid)) return;
+
+    vec3  pi   = pmi.xyz;
+    vec3  vi   = vhi.xyz;
+    float hi   = vhi.w;
+    float rhoi = max(thi.x, 1e-6);
+    float ui   = thi.y;
+    float Pi   = thi.w;
+    float fi   = auxi.x;
+    float csi  = auxi.y;
+    float p_over_rho2_i = Pi / (rhoi * rhoi);
+
+    uint num_clusters = (params.count + CLUSTER_SIZE - 1u) >> CLUSTER_SHIFT;
+    uint leaf_base = (num_clusters > 1u) ? (num_clusters - 1u) : 0u;
+
+    vec3 a_hydro = vec3(0.0);
+    float dudt = 0.0;
+
+    if (lane == 0u) {
+        s_stack[sg][0] = (num_clusters > 1u) ? 0u : LEAF_BIT;
+    }
+    subgroupBarrier();
+    int sp = 1;
+
+    while (sp > 0) {
+        uint ref = s_stack[sg][--sp];
+        bool is_leaf = (ref & LEAF_BIT) != 0u;
+        uint nidx = is_leaf ? (leaf_base + (ref & ~LEAF_BIT)) : ref;
+
+        vec4 a = nodes[nidx].aabb_min_h;
+        vec4 b = nodes[nidx].aabb_max_pad;
+        float r_sym = 2.0 * max(hi, a.w * 1.15);
+        bool overlap = is_valid && (aabb_dist_sq(pi, a.xyz, b.xyz) <= r_sym * r_sym);
+
+        if (subgroupAny(overlap)) {
+            if (!is_leaf) {
+                uvec2 ch = nodes[nidx].children_meta.xy;
+                if (sp < 46) {
+                    if (lane == 0u) {
+                        s_stack[sg][sp]     = ch.x;
+                        s_stack[sg][sp + 1] = ch.y;
+                    }
+                    sp += 2;
+                }
+                subgroupBarrier();
+            } else {
+                uint c = ref & ~LEAF_BIT;
+                uint start = c << CLUSTER_SHIFT;
+                uint cnt = min(CLUSTER_SIZE, params.count - start);
+
+                for (uint off = lane; off < cnt; off += gl_SubgroupSize) {
+                    uint idx = start + off;
+                    s_leaf_pm[sg][off]  = pos_mass[idx];
+                    s_leaf_vh[sg][off]  = vel_h[idx];
+                    s_leaf_th[sg][off]  = thermo[idx];
+                    s_leaf_aux[sg][off] = aux_sph[idx].xy;
+                }
+                subgroupBarrier();
+
+                if (overlap) {
+                    for (uint k = 0u; k < cnt; ++k) {
+                        uint j = start + k;
+                        if (j != i) {
+                            vec4 thj = s_leaf_th[sg][k];
+                            float Pj = thj.w;
+                            if (Pj < 0.0) continue;
+
+                            vec4 pmj = s_leaf_pm[sg][k];
+                            vec4 vhj = s_leaf_vh[sg][k];
+                            float h_max_ij = max(hi, vhj.w);
+                            float r_cut = 2.0 * h_max_ij;
+                            vec3 rij = pi - pmj.xyz;
+                            float r2 = dot(rij, rij);
+                            if (r2 > 1e-12 && r2 < r_cut * r_cut) {
+                                float r = sqrt(r2);
+                                vec2 auxj = s_leaf_aux[sg][k];
+                                float rhoj = max(thj.x, 1e-6);
+                                float uj   = thj.y;
+                                float fj   = auxj.x;
+                                float csj  = auxj.y;
+                                float p_over_rho2_j = Pj / (rhoj * rhoj);
+
+                                float gw = 0.5 * (wendland_c2_grad_over_r(r, hi) + wendland_c2_grad_over_r(r, vhj.w));
+                                vec3 grad_w = rij * gw;
+
+                                vec3 vij = vi - vhj.xyz;
+                                float v_dot_r = dot(vij, rij);
+
+                                float Pi_visc = 0.0;
+                                if (v_dot_r < 0.0) {
+                                    float h_bar = 0.5 * (hi + vhj.w);
+                                    float rho_bar = 0.5 * (rhoi + rhoj);
+                                    float cs_bar = 0.5 * (csi + csj);
+                                    float mu = (h_bar * v_dot_r) / (r2 + 0.01 * h_bar * h_bar);
+                                    float f_bar = 0.5 * (fi + fj);
+                                    Pi_visc = f_bar * (-params.alpha_visc * cs_bar * mu + params.beta_visc * mu * mu) / rho_bar;
+                                }
+
+                                float factor = p_over_rho2_i + p_over_rho2_j + Pi_visc;
+                                a_hydro -= pmj.w * factor * grad_w;
+                                dudt    += 0.5 * pmj.w * factor * dot(vij, grad_w);
+
+                                float v_sig_u = sqrt(abs(Pi - Pj) / max(0.5 * (rhoi + rhoj), 1e-6));
+                                float q_cond = 0.01 * v_sig_u * (ui - uj) / max(0.5 * (rhoi + rhoj), 1e-6);
+                                dudt += pmj.w * q_cond * (gw * r);
+                            }
+                        }
+                    }
+                }
+                subgroupBarrier();
+            }
+        }
+    }
+
+    if (is_valid) {
+        vec4 prev = accel_dudt[i];
+        accel_dudt[i] = vec4(prev.xyz + a_hydro, dudt);
+    }
+}

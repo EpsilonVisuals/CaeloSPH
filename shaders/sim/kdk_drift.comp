@@ -1,0 +1,36 @@
+#version 460
+#include "../common/eos.glsl"
+
+layout(local_size_x = 256) in;
+
+layout(std140, set = 0, binding = 0) uniform ParamsUBO {
+    SimParams params;
+};
+layout(std430, set = 0, binding = 1) buffer PosMassBuf { vec4 pos_mass[]; };
+layout(std430, set = 0, binding = 2) buffer VelHBuf    { vec4 vel_h[]; };
+layout(std430, set = 0, binding = 3) buffer ThermoBuf  { vec4 thermo[]; };
+layout(std430, set = 0, binding = 4) readonly buffer AccelBuf { vec4 accel_dudt[]; };
+
+layout(push_constant) uniform Push {
+    uint hold_energy; // 1 = isothermal relaxation (ignore dudt)
+} pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= params.count) return;
+
+    float dt = params.dt;
+    vec4 pm = pos_mass[i];
+    vec4 vh = vel_h[i];
+    vec4 th = thermo[i];
+    vec4 ad = accel_dudt[i];
+
+    // Kick-Drift-Kick: first half-kick then full drift
+    vec3 v_half = vh.xyz + 0.5 * dt * ad.xyz;
+    vec3 x_next = pm.xyz + dt * v_half;
+    float u_half = (pc.hold_energy != 0u) ? th.y : max(1e-5, th.y + 0.5 * dt * ad.w);
+
+    pos_mass[i] = vec4(x_next, pm.w);
+    vel_h[i]    = vec4(v_half, vh.w);
+    thermo[i].y = u_half;
+}

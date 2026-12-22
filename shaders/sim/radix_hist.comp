@@ -1,0 +1,35 @@
+#version 460
+#include "../common/eos.glsl"
+
+layout(local_size_x = 256) in;
+
+layout(std140, set = 0, binding = 0) uniform ParamsUBO {
+    SimParams params;
+};
+layout(std430, set = 0, binding = 1) readonly buffer KeysIn { uint keys_in[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer HistBuf { uint hist[]; };
+
+layout(push_constant) uniform Push {
+    uint shift;
+} pc;
+
+shared uint s_hist[16];
+
+void main() {
+    uint lid = gl_LocalInvocationID.x;
+    uint gid = gl_GlobalInvocationID.x;
+    uint wg  = gl_WorkGroupID.x;
+
+    if (lid < 16u) s_hist[lid] = 0u;
+    barrier();
+
+    if (gid < params.count) {
+        uint digit = (keys_in[gid] >> pc.shift) & 0xFu;
+        atomicAdd(s_hist[digit], 1u);
+    }
+    barrier();
+
+    if (lid < 16u) {
+        hist[lid * params.num_groups + wg] = s_hist[lid];
+    }
+}

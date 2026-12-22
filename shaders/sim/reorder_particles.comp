@@ -1,0 +1,33 @@
+#version 460
+#include "../common/eos.glsl"
+
+layout(local_size_x = 256) in;
+
+layout(std140, set = 0, binding = 0) uniform ParamsUBO { SimParams params; };
+layout(std430, set = 0, binding = 1) readonly buffer SortedIdxBuf { uint sorted_idx[]; };
+
+layout(std430, set = 0, binding = 2)  readonly  buffer SrcPosMass { vec4  src_pos_mass[]; };
+layout(std430, set = 0, binding = 3)  readonly  buffer SrcVelH    { vec4  src_vel_h[]; };
+layout(std430, set = 0, binding = 4)  readonly  buffer SrcThermo  { vec4  src_thermo[]; };
+layout(std430, set = 0, binding = 5)  readonly  buffer SrcMat     { uvec4 src_mat[]; };
+layout(std430, set = 0, binding = 6)  readonly  buffer SrcVis     { vec4  src_vis[]; };
+layout(std430, set = 0, binding = 7)  readonly  buffer SrcAccel   { vec4  src_accel[]; };
+
+layout(std430, set = 0, binding = 8)  writeonly buffer DstPosMass { vec4  dst_pos_mass[]; };
+layout(std430, set = 0, binding = 9)  writeonly buffer DstVelH    { vec4  dst_vel_h[]; };
+layout(std430, set = 0, binding = 10) writeonly buffer DstThermo  { vec4  dst_thermo[]; };
+layout(std430, set = 0, binding = 11) writeonly buffer DstMat     { uvec4 dst_mat[]; };
+layout(std430, set = 0, binding = 12) writeonly buffer DstVis     { vec4  dst_vis[]; };
+layout(std430, set = 0, binding = 13) writeonly buffer DstAccel   { vec4  dst_accel[]; };
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= params.count) return;
+    uint s = sorted_idx[i];
+    dst_pos_mass[i] = src_pos_mass[s];
+    dst_vel_h[i]    = src_vel_h[s];
+    dst_thermo[i]   = src_thermo[s];
+    dst_mat[i]      = src_mat[s];
+    dst_vis[i]      = src_vis[s];
+    dst_accel[i]    = src_accel[s];
+}

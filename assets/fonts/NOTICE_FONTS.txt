@@ -1,0 +1,5 @@
+Bundled UI Fonts (SIL Open Font License 1.1)
+--------------------------------------------
+- Montserrat-Medium.ttf (weight 500): Julieta Ulanovsky et al., SIL OFL 1.1
+- JetBrainsMono-Medium.ttf (weight 500): JetBrains s.r.o., SIL OFL 1.1
+- NotoSansSC-Medium.ttf (weight 500, GB2312 subset): Google Noto Fonts, SIL OFL 1.1

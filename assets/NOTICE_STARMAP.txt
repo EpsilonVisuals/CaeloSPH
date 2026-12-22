@@ -1,0 +1,7 @@
+starmap_2020_2k.png
+-------------------
+Derived from: NASA/Goddard Space Flight Center Scientific Visualization Studio,
+"Deep Star Maps 2020" (starmap_2020_8k.exr), based on ESA Gaia DR2 / Tycho-2 data.
+License: Public Domain (U.S. Government work).
+Processing: Energy-conserving 8192x4096 -> 2048x1024 linear downsample with mild
+            pinpoint-star peak preservation, encoded to 8-bit sRGB PNG.

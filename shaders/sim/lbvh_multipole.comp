@@ -1,0 +1,108 @@
+#version 460
+#include "../common/eos.glsl"
+
+// Parallel leaf-cluster summarization (1 workgroup of 16 threads per 16-particle cluster)
+// followed by lock-free bottom-up AABB, max_h, and monopole COM aggregation.
+
+layout(local_size_x = 8) in;
+
+layout(std140, set = 0, binding = 0) uniform ParamsUBO { SimParams params; };
+layout(std430, set = 0, binding = 1) readonly buffer PosMassBuf { vec4 pos_mass[]; };
+layout(std430, set = 0, binding = 2) readonly buffer VelHBuf    { vec4 vel_h[]; };
+layout(std430, set = 0, binding = 3) coherent buffer NodeBuf    { LbvhNode nodes[]; };
+layout(std430, set = 0, binding = 4) readonly buffer LeafParentBuf { uint leaf_parent[]; };
+
+shared vec4 s_min_h[8];
+shared vec3 s_max[8];
+shared vec4 s_com_m[8];
+
+void fetch_node(uint ref, uint leaf_base, out vec3 bmin, out vec3 bmax, out float max_h, out vec3 com, out float mass) {
+    uint idx = ((ref & LEAF_BIT) != 0u) ? (leaf_base + (ref & ~LEAF_BIT)) : ref;
+    vec4 a = nodes[idx].aabb_min_h;
+    vec4 b = nodes[idx].aabb_max_pad;
+    vec4 c = nodes[idx].com_mass;
+    bmin = a.xyz;
+    bmax = b.xyz;
+    max_h = a.w;
+    com = c.xyz;
+    mass = c.w;
+}
+
+void main() {
+    uint cluster = gl_WorkGroupID.x;
+    uint lid = gl_LocalInvocationID.x;
+    uint num_clusters = (params.count + CLUSTER_SIZE - 1u) >> CLUSTER_SHIFT;
+    if (cluster >= num_clusters) return;
+
+    uint start = cluster << CLUSTER_SHIFT;
+    uint p_idx = start + lid;
+
+    if (p_idx < params.count) {
+        vec4 pm = pos_mass[p_idx];
+        float h = vel_h[p_idx].w;
+        s_min_h[lid] = vec4(pm.xyz, h);
+        s_max[lid]   = pm.xyz;
+        s_com_m[lid] = vec4(pm.xyz * pm.w, pm.w);
+    } else {
+        s_min_h[lid] = vec4(1e30, 1e30, 1e30, 0.0);
+        s_max[lid]   = vec3(-1e30);
+        s_com_m[lid] = vec4(0.0);
+    }
+    barrier();
+
+    for (uint s = 4u; s > 0u; s >>= 1u) {
+        if (lid < s) {
+            vec4 a = s_min_h[lid];
+            vec4 b = s_min_h[lid + s];
+            s_min_h[lid] = vec4(min(a.xyz, b.xyz), max(a.w, b.w));
+            s_max[lid]   = max(s_max[lid], s_max[lid + s]);
+            s_com_m[lid] += s_com_m[lid + s];
+        }
+        barrier();
+    }
+
+    if (lid != 0u) return;
+
+    uint leaf_base = (num_clusters > 1u) ? (num_clusters - 1u) : 0u;
+    uint leaf_idx = leaf_base + cluster;
+    uint end = min(params.count, start + CLUSTER_SIZE);
+
+    float c_mass = s_com_m[0].w;
+    vec3 c_com = (c_mass > 0.0) ? (s_com_m[0].xyz / c_mass) : (0.5 * (s_min_h[0].xyz + s_max[0]));
+
+    nodes[leaf_idx].aabb_min_h    = s_min_h[0];
+    nodes[leaf_idx].aabb_max_pad  = vec4(s_max[0], 0.0);
+    nodes[leaf_idx].com_mass      = vec4(c_com, c_mass);
+    nodes[leaf_idx].children_meta = uvec4(start, end, (num_clusters > 1u) ? leaf_parent[cluster] : INVALID_NODE, 1u);
+    memoryBarrierBuffer();
+
+    if (num_clusters < 2u) return;
+
+    uint cur = leaf_parent[cluster];
+    while (cur != INVALID_NODE) {
+        memoryBarrierBuffer();
+        uint prev = atomicAdd(nodes[cur].children_meta.w, 1u);
+        if (prev == 0u) {
+            return;
+        }
+        memoryBarrierBuffer();
+
+        uint left_ref  = nodes[cur].children_meta.x;
+        uint right_ref = nodes[cur].children_meta.y;
+
+        vec3 lmin, lmax, lcom, rmin, rmax, rcom;
+        float lh, lmass, rh, rmass;
+        fetch_node(left_ref,  leaf_base, lmin, lmax, lh, lcom, lmass);
+        fetch_node(right_ref, leaf_base, rmin, rmax, rh, rcom, rmass);
+
+        float total_m = lmass + rmass;
+        vec3 com = (total_m > 0.0) ? ((lcom * lmass + rcom * rmass) / total_m) : (0.5 * (lcom + rcom));
+
+        nodes[cur].aabb_min_h   = vec4(min(lmin, rmin), max(lh, rh));
+        nodes[cur].aabb_max_pad = vec4(max(lmax, rmax), 0.0);
+        nodes[cur].com_mass     = vec4(com, total_m);
+        memoryBarrierBuffer();
+
+        cur = nodes[cur].children_meta.z;
+    }
+}

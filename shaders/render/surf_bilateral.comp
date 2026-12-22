@@ -1,0 +1,59 @@
+#version 460
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) uniform sampler2D  u_depth_in;
+layout(set = 0, binding = 1) uniform usampler2D u_meta;
+layout(set = 0, binding = 2, r32f) writeonly uniform image2D u_depth_out;
+
+layout(push_constant) uniform Push {
+    int width;
+    int height;
+    int dir_x;
+    int dir_y;
+    int radius_px;
+    float range_scale; // depth-relative bilateral threshold (e.g. 0.08)
+} pc;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.width || p.y >= pc.height) return;
+
+    float z0 = texelFetch(u_depth_in, p, 0).r;
+    if (z0 <= 0.0) {
+        imageStore(u_depth_out, p, vec4(0.0));
+        return;
+    }
+
+    uint body0 = (texelFetch(u_meta, p, 0).r >> 8u) & 0xFFu;
+
+    // Adaptive bilateral range threshold scales gently with depth so close & far planets smooth evenly
+    float sigma_s = max(1.5, float(pc.radius_px) * 0.52);
+    float inv_2s2 = 1.0 / (2.0 * sigma_s * sigma_s);
+    float sigma_z = max(0.035, pc.range_scale * (0.35 + 0.12 * z0));
+    float inv_2z2 = 1.0 / (2.0 * sigma_z * sigma_z);
+
+    float sum = z0;
+    float wsum = 1.0;
+
+    for (int k = -pc.radius_px; k <= pc.radius_px; ++k) {
+        if (k == 0) continue;
+        ivec2 q = clamp(p + ivec2(k * pc.dir_x, k * pc.dir_y), ivec2(0), ivec2(pc.width - 1, pc.height - 1));
+        float zq = texelFetch(u_depth_in, q, 0).r;
+        if (zq <= 0.0) continue;
+        uint body_q = (texelFetch(u_meta, q, 0).r >> 8u) & 0xFFu;
+        if (body_q != body0) continue;
+
+        float dz = zq - z0;
+        // Narrow-range clamp preserves sharp silhouettes while flattening sphere-to-sphere seams
+        if (abs(dz) > sigma_z * 2.5) continue;
+
+        float ws = exp(-float(k * k) * inv_2s2);
+        float wz = exp(-(dz * dz) * inv_2z2);
+        float w = ws * wz;
+        sum += zq * w;
+        wsum += w;
+    }
+
+    imageStore(u_depth_out, p, vec4(sum / wsum, 0.0, 0.0, 0.0));
+}
