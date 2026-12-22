@@ -102,6 +102,15 @@ int main() {
                 "Hull 2024 initial relative velocity mismatch");
     }
 
+    // 6) EmptySandbox preset returns valid 0-particle cloud with Earth-scale units
+    {
+        const auto empty_cloud = generate_demo_preset(DemoPreset::EmptySandbox, 0, 42);
+        require(empty_cloud.count() == 0, "EmptySandbox must produce 0 particles");
+        require(std::abs(empty_cloud.units.length_m - kEarthRadius_m) < 1.0 &&
+                std::abs(empty_cloud.units.mass_kg - kEarthMass_kg) < 1.0,
+                "EmptySandbox must use Earth reference units");
+    }
+
     std::cout << "[sph_core_tests] All Phase 1 EOS, preset, and KDK conservation checks passed.\n";
     return 0;
 }

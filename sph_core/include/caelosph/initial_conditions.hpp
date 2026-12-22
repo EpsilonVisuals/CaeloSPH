@@ -12,6 +12,7 @@ enum class DemoPreset : int {
     TheiaTillotson     = 2, // Ruiz-Bonilla et al. (2021) Tillotson EOS Canonical Impact
     AccretionDisk      = 3,
     GalaxyMerger       = 4,
+    EmptySandbox       = 5, // Blank orbital grid ready for +Catalog placement
 };
 
 const char* preset_name(DemoPreset preset);

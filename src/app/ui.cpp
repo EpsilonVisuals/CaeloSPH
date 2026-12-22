@@ -314,11 +314,12 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
             i18n::tr_preset(DemoPreset::TheiaMoonImpact),
             i18n::tr_preset(DemoPreset::TheiaTillotson),
             i18n::tr_preset(DemoPreset::AccretionDisk),
-            i18n::tr_preset(DemoPreset::GalaxyMerger)
+            i18n::tr_preset(DemoPreset::GalaxyMerger),
+            i18n::tr_preset(DemoPreset::EmptySandbox)
         };
         int cur_p = static_cast<int>(ui.active_preset);
         ImGui::SetNextItemWidth(258.0f);
-        if (ImGui::Combo("##scenario", &cur_p, presets, 5)) {
+        if (ImGui::Combo("##scenario", &cur_p, presets, 6)) {
             ui.active_preset = static_cast<DemoPreset>(cur_p);
             ui.load_preset_requested = true;
         }
@@ -344,13 +345,20 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
         const float x = 22.0f;
         if (ui.selected_body >= 0 && ui.selected_body < static_cast<int>(ui.setup.bodies.size())) {
             const auto& b = ui.setup.bodies[ui.selected_body];
-            draw_shadow_text(fg, ui_f, ui_sz, ImVec2(x, y), IM_COL32(238, 246, 254, 240), i18n::tr_body_name(b.name));
+            char title_line[128]{};
+            std::snprintf(title_line, sizeof(title_line), "#%d %s", ui.selected_body + 1, i18n::tr_body_name(b.name));
+            draw_shadow_text(fg, ui_f, ui_sz, ImVec2(x, y), IM_COL32(238, 246, 254, 240), title_line);
             y += 22.0f;
             char line1[160]{};
             std::snprintf(line1, sizeof(line1), "R %.3f R_e | M %.4f M_e | %s",
                 b.radius_m / kEarthRadius_m, b.mass_kg / kEarthMass_kg,
                 b.differentiated ? tr(Key::DifferentiatedShort) : tr(Key::MonolithicShort));
             draw_shadow_text(fg, mono_f, mono_sz, ImVec2(x, y), IM_COL32(175, 196, 216, 220), line1);
+            y += 20.0f;
+        } else if (ui.setup.bodies.empty()) {
+            draw_shadow_text(fg, ui_f, ui_sz, ImVec2(x, y), IM_COL32(238, 246, 254, 240), tr(Key::EmptySceneTitle));
+            y += 22.0f;
+            draw_shadow_text(fg, ui_f, ui_sz * 0.92f, ImVec2(x, y), IM_COL32(145, 216, 236, 225), tr(Key::EmptySceneHint));
             y += 20.0f;
         }
         char line2[160]{};
@@ -447,6 +455,124 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
         }
         ImGui::End();
         ImGui::PopStyleVar(2);
+    }
+
+    // -------------------------------------------------------------------------
+    // 3.5) 3D Viewport Click-to-Select Body & Selected Body Reticle (at setup t=0)
+    // -------------------------------------------------------------------------
+    {
+        const ImGuiIO& io = ImGui::GetIO();
+        const bool catalog_placing = (ui.drawer == ActiveDrawer::Catalog && ui.catalog_viewport_place);
+        const double len_unit = std::max(1.0, solver.units().length_m);
+
+        // Quick left-click (< 6px drag) picks a body in 3D when not in Catalog placement mode
+        if (!catalog_placing && solver.step_counter() == 0 && !ui.setup.bodies.empty()) {
+            const bool in_vp = !io.WantCaptureMouse &&
+                io.MousePos.x >= 0.0f && io.MousePos.y >= 0.0f && io.MousePos.x <= W && io.MousePos.y <= H;
+            if (in_vp && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                ui.pick_lmb_armed = true;
+                ui.pick_lmb_start_px[0] = io.MousePos.x;
+                ui.pick_lmb_start_px[1] = io.MousePos.y;
+            }
+            if (ui.pick_lmb_armed && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+                ui.pick_lmb_armed = false;
+                const float dpx = io.MousePos.x - ui.pick_lmb_start_px[0];
+                const float dpy = io.MousePos.y - ui.pick_lmb_start_px[1];
+                if (in_vp && (dpx * dpx + dpy * dpy) <= 36.0f) {
+                    const double aspect = std::max(0.05, static_cast<double>(W) / std::max(1.0, static_cast<double>(H)));
+                    const double tan_half_y = std::tan(0.5 * camera.vertical_fov_deg * (kPi / 180.0));
+                    const double ndc_x = (static_cast<double>(io.MousePos.x) / static_cast<double>(W)) * 2.0 - 1.0;
+                    const double ndc_y = (static_cast<double>(io.MousePos.y) / static_cast<double>(H)) * 2.0 - 1.0;
+                    const Vec3 ray_orig = camera.world_position();
+                    const Vec3 ray_dir = (camera.forward + camera.right * (ndc_x * aspect * tan_half_y)
+                                                         + camera.up * (-ndc_y * tan_half_y)).normalized();
+                    const double f = 1.0 / tan_half_y;
+
+                    int best_idx = -1;
+                    double best_t = 1e30;
+                    for (int i = 0; i < static_cast<int>(ui.setup.bodies.size()); ++i) {
+                        const auto& b = ui.setup.bodies[i];
+                        const Vec3 c_sim = b.position_m / len_unit;
+                        const double r_sim = std::max(0.18, b.radius_m / len_unit) * 1.18;
+                        const Vec3 oc = c_sim - ray_orig;
+                        const double proj = oc.dot(ray_dir);
+                        if (proj <= camera.near_plane) continue;
+                        const double perp2 = oc.length_sq() - proj * proj;
+                        bool hit = (perp2 <= r_sim * r_sim);
+                        if (!hit) {
+                            ImVec2 scr{};
+                            double vz = 1.0;
+                            if (project_world_to_screen(camera, c_sim, W, H, scr, &vz)) {
+                                const float r_px = std::max(18.0f, static_cast<float>((r_sim / vz) * (H * 0.5) * f));
+                                const float sdx = io.MousePos.x - scr.x, sdy = io.MousePos.y - scr.y;
+                                hit = (sdx * sdx + sdy * sdy) <= (r_px * r_px);
+                            }
+                        }
+                        if (hit && proj < best_t) {
+                            best_t = proj;
+                            best_idx = i;
+                        }
+                    }
+                    if (best_idx >= 0) {
+                        ui.selected_body = best_idx;
+                        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                            ui.focus_selected_requested = true;
+                        }
+                    }
+                }
+            } else if (ui.pick_lmb_armed && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                ui.pick_lmb_armed = false;
+            }
+        } else {
+            ui.pick_lmb_armed = false;
+        }
+
+        // Draw crisp 3D selection reticle + initial velocity vector on selected body at setup t=0
+        if (solver.step_counter() == 0 &&
+            ui.selected_body >= 0 && ui.selected_body < static_cast<int>(ui.setup.bodies.size())) {
+            const auto& b = ui.setup.bodies[ui.selected_body];
+            const Vec3 c_sim = b.position_m / len_unit;
+            ImVec2 c_px{};
+            double vz = 1.0;
+            if (project_world_to_screen(camera, c_sim, W, H, c_px, &vz)) {
+                const double r_sim = std::max(0.15, b.radius_m / len_unit);
+                const double f = 1.0 / std::tan(0.5 * camera.vertical_fov_deg * (kPi / 180.0));
+                const float r_px = std::clamp(static_cast<float>((r_sim / vz) * (H * 0.5) * f) + 8.0f, 16.0f, 340.0f);
+                const ImU32 ret_col = IM_COL32(105, 224, 248, 210);
+                const float corner = std::clamp(r_px * 0.30f, 8.0f, 22.0f);
+                // 4 corner brackets around selected body
+                const float x0 = c_px.x - r_px, x1 = c_px.x + r_px;
+                const float y0 = c_px.y - r_px, y1 = c_px.y + r_px;
+                fg->AddLine(ImVec2(x0, y0), ImVec2(x0 + corner, y0), ret_col, 2.0f);
+                fg->AddLine(ImVec2(x0, y0), ImVec2(x0, y0 + corner), ret_col, 2.0f);
+                fg->AddLine(ImVec2(x1, y0), ImVec2(x1 - corner, y0), ret_col, 2.0f);
+                fg->AddLine(ImVec2(x1, y0), ImVec2(x1, y0 + corner), ret_col, 2.0f);
+                fg->AddLine(ImVec2(x0, y1), ImVec2(x0 + corner, y1), ret_col, 2.0f);
+                fg->AddLine(ImVec2(x0, y1), ImVec2(x0, y1 - corner), ret_col, 2.0f);
+                fg->AddLine(ImVec2(x1, y1), ImVec2(x1 - corner, y1), ret_col, 2.0f);
+                fg->AddLine(ImVec2(x1, y1), ImVec2(x1, y1 - corner), ret_col, 2.0f);
+
+                // Initial velocity vector preview on selected body
+                const double speed_kms = b.velocity_m_s.length() * 1e-3;
+                if (speed_kms > 0.05) {
+                    const double re_to_sim = kEarthRadius_m / len_unit;
+                    const Vec3 tip_sim = c_sim + (b.velocity_m_s * 1e-3) * (0.35 * re_to_sim);
+                    ImVec2 tip_px{};
+                    if (project_world_to_screen(camera, tip_sim, W, H, tip_px)) {
+                        const ImU32 vcol = IM_COL32(118, 238, 190, 210);
+                        fg->AddLine(c_px, tip_px, vcol, 2.0f);
+                        const float dx = tip_px.x - c_px.x, dy = tip_px.y - c_px.y;
+                        const float plen = std::sqrt(dx * dx + dy * dy);
+                        if (plen > 8.0f) {
+                            const float ux = dx / plen, uy = dy / plen;
+                            fg->AddTriangleFilled(tip_px,
+                                ImVec2(tip_px.x - ux * 8.0f - uy * 4.5f, tip_px.y - uy * 8.0f + ux * 4.5f),
+                                ImVec2(tip_px.x - ux * 8.0f + uy * 4.5f, tip_px.y - uy * 8.0f - ux * 4.5f), vcol);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -713,6 +839,21 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
             if (pill_toggle(tr(Key::CatalogVelManual), ui.catalog_vel_mode == CatalogVelMode::Manual)) {
                 ui.catalog_vel_mode = CatalogVelMode::Manual;
             }
+            if (!ui.setup.bodies.empty()) {
+                ImGui::SameLine(0.0f, 14.0f);
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.22f, 0.28f, 0.80f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.72f, 0.28f, 0.34f, 0.96f));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
+                if (ImGui::Button(tr(Key::ClearScene))) {
+                    ui.setup.bodies.clear();
+                    ui.setup.impact_target.active = false;
+                    ui.selected_body = -1;
+                    ui.active_preset = DemoPreset::EmptySandbox;
+                    ui.rebuild_cloud_requested = true;
+                }
+                ImGui::PopStyleVar();
+                ImGui::PopStyleColor(2);
+            }
 
             // Row 3: Exact Position (R_e) + Velocity (km/s) + Spawn Here button
             ImGui::Spacing();
@@ -777,12 +918,28 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
         ImGui::SetNextWindowBgAlpha(0.90f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14.0f);
         if (ImGui::Begin(tr(Key::BodiesTitle), nullptr, card_flags)) {
-            for (int i = 0; i < static_cast<int>(ui.setup.bodies.size()); ++i) {
-                if (i > 0 && (i % 3) != 0) ImGui::SameLine(0.0f, 6.0f);
-                char chip[96]{};
-                std::snprintf(chip, sizeof(chip), "%s##chip%d", i18n::tr_body_name(ui.setup.bodies[i].name), i);
-                if (pill_toggle(chip, ui.selected_body == i)) {
-                    ui.selected_body = i;
+            bool dirty = false;
+            if (ui.setup.bodies.empty()) {
+                ImGui::TextColored(ImVec4(0.62f, 0.88f, 0.96f, 1.0f), "%s", tr(Key::EmptySceneTitle));
+                ImGui::TextWrapped("%s", tr(Key::EmptySceneHint));
+                ImGui::Spacing();
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.56f, 0.68f, 0.95f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.26f, 0.68f, 0.80f, 1.00f));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
+                if (ImGui::Button(tr(Key::OpenCatalogBtn), ImVec2(-1.0f, 30.0f))) {
+                    ui.drawer = ActiveDrawer::Catalog;
+                    ui.catalog_viewport_place = true;
+                }
+                ImGui::PopStyleVar();
+                ImGui::PopStyleColor(2);
+            } else {
+                for (int i = 0; i < static_cast<int>(ui.setup.bodies.size()); ++i) {
+                    if (i > 0 && (i % 3) != 0) ImGui::SameLine(0.0f, 6.0f);
+                    char chip[96]{};
+                    std::snprintf(chip, sizeof(chip), "#%d %s##chip%d", i + 1, i18n::tr_body_name(ui.setup.bodies[i].name), i);
+                    if (pill_toggle(chip, ui.selected_body == i)) {
+                        ui.selected_body = i;
+                    }
                 }
             }
             ImGui::Spacing();
@@ -790,7 +947,6 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
 
             if (ui.selected_body >= 0 && ui.selected_body < static_cast<int>(ui.setup.bodies.size())) {
                 auto& body = ui.setup.bodies[ui.selected_body];
-                bool dirty = false;
 
                 if (ImGui::CollapsingHeader(tr(Key::SecStructure), ImGuiTreeNodeFlags_DefaultOpen)) {
                     ImGui::PushFont(mono_f);
@@ -851,16 +1007,48 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
                     if (ImGui::IsItemDeactivatedAfterEdit()) dirty = true;
                     ImGui::PopFont();
 
+                    ImGui::Spacing();
+                    const float bw = (ImGui::GetContentRegionAvail().x - 12.0f) / 3.0f;
+                    if (ImGui::Button(tr(Key::FocusBody), ImVec2(bw, 0.0f))) {
+                        ui.focus_selected_requested = true;
+                    }
+                    ImGui::SameLine(0.0f, 6.0f);
+                    if (ImGui::Button(tr(Key::DuplicateBody), ImVec2(bw, 0.0f))) {
+                        BodySpec copy = body;
+                        copy.position_m.x += std::max(body.radius_m * 2.5, kEarthRadius_m * 1.5);
+                        ui.setup.bodies.push_back(copy);
+                        ui.setup.impact_target.active = false;
+                        ui.selected_body = static_cast<int>(ui.setup.bodies.size()) - 1;
+                        dirty = true;
+                    }
+                    ImGui::SameLine(0.0f, 6.0f);
+                    if (ImGui::Button(tr(Key::RemoveBody), ImVec2(bw, 0.0f))) {
+                        ui.setup.bodies.erase(ui.setup.bodies.begin() + ui.selected_body);
+                        ui.setup.impact_target.active = false;
+                        if (ui.setup.bodies.empty()) {
+                            ui.selected_body = -1;
+                            ui.active_preset = DemoPreset::EmptySandbox;
+                        } else {
+                            ui.selected_body = std::clamp(ui.selected_body, 0, static_cast<int>(ui.setup.bodies.size()) - 1);
+                        }
+                        dirty = true;
+                    }
                     if (ui.setup.bodies.size() > 1) {
-                        if (ImGui::Button(tr(Key::RemoveBody), ImVec2(-1.0f, 0.0f))) {
-                            ui.setup.bodies.erase(ui.setup.bodies.begin() + ui.selected_body);
-                            ui.selected_body = std::max(0, ui.selected_body - 1);
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.22f, 0.28f, 0.78f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.72f, 0.28f, 0.34f, 0.94f));
+                        if (ImGui::Button(tr(Key::ClearScene), ImVec2(-1.0f, 0.0f))) {
+                            ui.setup.bodies.clear();
+                            ui.setup.impact_target.active = false;
+                            ui.selected_body = -1;
+                            ui.active_preset = DemoPreset::EmptySandbox;
                             dirty = true;
                         }
+                        ImGui::PopStyleColor(2);
                     }
                 }
+            }
 
-                if (ImGui::CollapsingHeader(tr(Key::SecSolver), ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ImGui::CollapsingHeader(tr(Key::SecSolver), ImGuiTreeNodeFlags_DefaultOpen)) {
                     int backend = ui.cpu_backend ? 1 : 0;
                     const char* names[] = {"GPU Vulkan", "CPU FP64"};
                     if (ImGui::Combo(zh ? "求解后端" : "Solver backend", &backend, names, 2)) {
@@ -900,11 +1088,10 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
                     ImGui::SliderFloat(tr(Key::CflFactor), &solver.cfl_factor, 0.10f, 0.50f, "%.2f");
                     ImGui::SliderFloat(tr(Key::DtMultiplier), &solver.dt_multiplier, 0.25f, ui.cpu_backend ? 1.0f : 2.0f, "%.2fx");
                     ImGui::SliderFloat(tr(Key::ViscAlpha), &solver.alpha_visc, 0.0f, 2.5f, "%.2f");
-                    ImGui::PopFont();
-                }
-
-                if (dirty) ui.rebuild_cloud_requested = true;
+                ImGui::PopFont();
             }
+
+            if (dirty) ui.rebuild_cloud_requested = true;
         }
         ImGui::End();
         ImGui::PopStyleVar();

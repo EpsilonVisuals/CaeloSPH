@@ -35,6 +35,7 @@ int main(int argc, char** argv) {
     bool start_cpu = false;
     int start_cpu_threads = 0;
     bool start_bh_preset = false;
+    bool start_empty_preset = false;
     int max_frames = 0;
     int initial_k = 24;
 
@@ -48,6 +49,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--cpu") == 0) start_cpu = true;
         else if (std::strcmp(argv[i], "--cpu-threads") == 0 && i + 1 < argc) start_cpu_threads = std::clamp(std::atoi(argv[++i]), 0, 32);
         else if (std::strcmp(argv[i], "--preset-bh") == 0) start_bh_preset = true;
+        else if (std::strcmp(argv[i], "--preset-empty") == 0) start_empty_preset = true;
         else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) max_frames = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--particles-k") == 0 && i + 1 < argc) initial_k = std::atoi(argv[++i]);
     }
@@ -276,6 +278,11 @@ int main(int argc, char** argv) {
         bool cpu_single_pending = false;
         ui.particle_budget_k = std::clamp(initial_k, 4, 200);
         if (start_bh_preset) ui.active_preset = DemoPreset::AccretionDisk;
+        if (start_empty_preset) {
+            ui.active_preset = DemoPreset::EmptySandbox;
+            ui.selected_body = -1;
+            ui.drawer = ActiveDrawer::Catalog;
+        }
         ui.setup = make_preset_setup(ui.active_preset, static_cast<std::uint32_t>(ui.particle_budget_k) * 1000u);
 
         auto upload_current_setup = [&](bool reset_cam, bool force_relax = false) {
@@ -286,13 +293,17 @@ int main(int argc, char** argv) {
             ParticleCloud cloud;
             if (ui.cpu_backend) {
                 cloud = build_particle_cloud(ui.setup, 42);
-                auto opts = CpuSphOptions::from_scene(ui.setup);
-                opts.threads = static_cast<unsigned>(ui.cpu_threads);
-                cpu = std::make_unique<CpuSphSolver>(cloud, opts);
-                cloud = cpu->snapshot();
-                solver.upload_cloud(cloud, ui.setup, true);
-                solver.dt_multiplier = std::min(solver.dt_multiplier, 1.0f);
-                solver.update_cpu_snapshot(*cpu, cpu_steps);
+                if (cloud.count() > 0) {
+                    auto opts = CpuSphOptions::from_scene(ui.setup);
+                    opts.threads = static_cast<unsigned>(ui.cpu_threads);
+                    cpu = std::make_unique<CpuSphSolver>(cloud, opts);
+                    cloud = cpu->snapshot();
+                    solver.upload_cloud(cloud, ui.setup, true);
+                    solver.dt_multiplier = std::min(solver.dt_multiplier, 1.0f);
+                    solver.update_cpu_snapshot(*cpu, cpu_steps);
+                } else {
+                    solver.upload_cloud(cloud, ui.setup, true);
+                }
             } else {
                 cloud = solver.build_relaxed_cloud(ui.setup, ui.auto_relax_planets, ui.relax_steps, force_relax);
                 solver.upload_cloud(cloud, ui.setup);
@@ -356,6 +367,10 @@ int main(int argc, char** argv) {
                         ui.hide_hud = !ui.hide_hud;
                         continue;
                     }
+                    if (ev.key.scancode == SDL_SCANCODE_F) {
+                        ui.focus_selected_requested = true;
+                        continue;
+                    }
                     if (ev.key.scancode == SDL_SCANCODE_ESCAPE) {
                         if (ui.catalog_dragging_vel) {
                             ui.catalog_dragging_vel = false;
@@ -385,8 +400,28 @@ int main(int argc, char** argv) {
                 ui.load_preset_requested = false;
                 ui.sim_running = false;
                 ui.setup = make_preset_setup(ui.active_preset, static_cast<std::uint32_t>(ui.particle_budget_k) * 1000u);
-                ui.selected_body = 0;
+                ui.selected_body = ui.setup.bodies.empty() ? -1 : 0;
+                if (ui.active_preset == DemoPreset::EmptySandbox) {
+                    ui.drawer = ActiveDrawer::Catalog;
+                    ui.catalog_viewport_place = true;
+                }
                 upload_current_setup(true);
+            }
+            if (ui.focus_selected_requested) {
+                ui.focus_selected_requested = false;
+                if (ui.selected_body >= 0 && ui.selected_body < static_cast<int>(ui.setup.bodies.size())) {
+                    const auto& b = ui.setup.bodies[ui.selected_body];
+                    const double lu = std::max(1.0, solver.units().length_m);
+                    const Vec3 target_sim = b.position_m / lu;
+                    const double r_sim = std::max(0.25, b.radius_m / lu);
+                    camera.anchor = target_sim;
+                    const double cur_d = camera.distance_to_anchor();
+                    const double ideal_d = std::clamp(cur_d, r_sim * 2.8, std::max(r_sim * 9.0, 6.0));
+                    if (cur_d > 1e-6) camera.offset = camera.offset.normalized() * ideal_d;
+                    else camera.offset = {0.0, -ideal_d, ideal_d * 0.35};
+                    camera.look_at(camera.anchor);
+                    controls.auto_orbit = false;
+                }
             }
             if (ui.rebuild_cloud_requested) {
                 ui.rebuild_cloud_requested = false;
@@ -416,6 +451,10 @@ int main(int argc, char** argv) {
                 render_settings.bh_time_s += static_cast<float>(ui.sim_running ? (dt * 2.2) : (dt * 0.45));
             }
 
+            if (solver.particle_count() == 0) {
+                ui.sim_running = false;
+                ui.single_step_requested = false;
+            }
             const bool should_step = ui.sim_running || ui.single_step_requested;
             const int n_steps = cpu ? 0 : (ui.single_step_requested ? 1 : (should_step ? std::clamp(ui.steps_per_frame, 1, 24) : 0));
             if (cpu) {

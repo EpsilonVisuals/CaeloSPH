@@ -40,6 +40,11 @@ struct UiState {
     bool catalog_hover_valid{false};
     Vec3 catalog_hover_sim{};
 
+    // 3D viewport click-to-select body state
+    bool pick_lmb_armed{false};
+    float pick_lmb_start_px[2]{0.0f, 0.0f};
+    bool focus_selected_requested{false};
+
     DemoPreset active_preset{DemoPreset::EarthMercuryImpact};
     SceneSetup setup{};
     int selected_body{0};

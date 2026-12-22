@@ -35,6 +35,7 @@ enum class Key {
     PresetTheiaTillotson,
     PresetAccretionDisk,
     PresetGalaxyMerger,
+    PresetEmptySandbox,
 
     // Command Dock
     Run,
@@ -92,7 +93,13 @@ enum class Key {
     PositionRe,
     VelocityKms,
     Particles,
+    FocusBody,
+    DuplicateBody,
     RemoveBody,
+    ClearScene,
+    EmptySceneTitle,
+    EmptySceneHint,
+    OpenCatalogBtn,
     SecSolver,
     PresetTotal,
     SphHydro,

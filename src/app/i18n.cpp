@@ -46,6 +46,7 @@ const char* tr(Key key) {
     case Key::PresetTheiaTillotson: return zh ? "忒伊亚成月 (Ruiz-Bonilla 2021)" : "Theia Tillotson (Ruiz-Bonilla 2021)";
     case Key::PresetAccretionDisk:  return zh ? "黑洞吸积盘" : "Black Hole Accretion Disk";
     case Key::PresetGalaxyMerger:   return zh ? "双螺旋星系并合" : "Spiral Galaxy Merger";
+    case Key::PresetEmptySandbox:   return zh ? "空沙盒场景" : "Empty Sandbox";
 
     case Key::Run:                 return zh ? " 运行 " : "  Run  ";
     case Key::Pause:               return zh ? " 暂停 " : " Pause ";
@@ -99,7 +100,13 @@ const char* tr(Key key) {
     case Key::PositionRe:          return zh ? "位置 (R_e)" : "Position (R_e)";
     case Key::VelocityKms:         return zh ? "速度 (km/s)" : "Velocity (km/s)";
     case Key::Particles:           return zh ? "天体粒子数" : "Particles";
-    case Key::RemoveBody:          return zh ? "移除选中天体" : "Remove Body";
+    case Key::FocusBody:           return zh ? "聚焦镜头 (F)" : "Focus (F)";
+    case Key::DuplicateBody:       return zh ? "复制天体" : "Duplicate";
+    case Key::RemoveBody:          return zh ? "移除天体" : "Remove";
+    case Key::ClearScene:          return zh ? "清空场景" : "Clear All";
+    case Key::EmptySceneTitle:     return zh ? "空沙盒场景" : "Empty Sandbox";
+    case Key::EmptySceneHint:      return zh ? "点击 + 天体库 在 3D 视口中自由放置天体" : "Open + Catalog to place bodies in the 3D viewport";
+    case Key::OpenCatalogBtn:      return zh ? "打开 + 天体库 放置天体" : "Open + Catalog to Spawn";
     case Key::SecSolver:           return zh ? "物理求解器与预平衡松弛" : "Physics Solver & Hydrostatic Relaxation";
     case Key::PresetTotal:         return zh ? "场景总粒子预算" : "Preset Total";
     case Key::SphHydro:            return zh ? "启用 SPH 流体动力学" : "SPH Hydrodynamics";
@@ -162,6 +169,7 @@ const char* tr_preset(DemoPreset preset) {
     case DemoPreset::TheiaTillotson:     return tr(Key::PresetTheiaTillotson);
     case DemoPreset::AccretionDisk:      return tr(Key::PresetAccretionDisk);
     case DemoPreset::GalaxyMerger:       return tr(Key::PresetGalaxyMerger);
+    case DemoPreset::EmptySandbox:       return tr(Key::PresetEmptySandbox);
     default: return tr(Key::PresetEarthMercury);
     }
 }

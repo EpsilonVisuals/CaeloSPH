@@ -15,6 +15,7 @@ const char* preset_name(DemoPreset preset) {
     case DemoPreset::TheiaTillotson:     return "Theia Canonical (Ruiz-Bonilla 2021)";
     case DemoPreset::AccretionDisk:      return "Black Hole Accretion Disk";
     case DemoPreset::GalaxyMerger:       return "Spiral Galaxy Merger";
+    case DemoPreset::EmptySandbox:       return "Empty Sandbox";
     default: return "Unknown";
     }
 }
@@ -344,6 +345,19 @@ SceneSetup make_galaxy_merger_scene(std::uint32_t total_particles) {
     return s;
 }
 
+SceneSetup make_empty_sandbox_scene() {
+    SceneSetup s{};
+    s.name = "Empty Sandbox";
+    s.enable_sph = true;
+    s.bh_theta = 0.55;
+    s.cfl_factor = 0.25;
+    s.alpha_visc = 1.0;
+    s.beta_visc = 2.0;
+    s.softening_scale = 0.45;
+    s.suggested_camera_dist = 8.5;
+    return s;
+}
+
 SceneSetup make_preset_setup(DemoPreset preset, std::uint32_t total_particles) {
     switch (preset) {
     case DemoPreset::EarthMercuryImpact: return make_default_impact_scene(total_particles);
@@ -351,6 +365,7 @@ SceneSetup make_preset_setup(DemoPreset preset, std::uint32_t total_particles) {
     case DemoPreset::TheiaTillotson:     return make_theia_tillotson_scene(total_particles);
     case DemoPreset::AccretionDisk:      return make_accretion_disk_scene(total_particles);
     case DemoPreset::GalaxyMerger:       return make_galaxy_merger_scene(total_particles);
+    case DemoPreset::EmptySandbox:       return make_empty_sandbox_scene();
     default: return make_default_impact_scene(total_particles);
     }
 }

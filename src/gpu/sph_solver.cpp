@@ -232,9 +232,6 @@ void GpuSphSolver::upload_cloud(const ParticleCloud& cloud, const SceneSetup& se
     if (render_only_) last_scene_relaxed_ = false;
 
     count_ = static_cast<std::uint32_t>(cloud.count());
-    if (count_ == 0) return;
-
-    num_groups_ = (count_ + kWorkgroupSize - 1u) / kWorkgroupSize;
     active_bank_ = 0;
     step_counter_ = 0;
     sim_time_s_ = 0.0;
@@ -246,6 +243,15 @@ void GpuSphSolver::upload_cloud(const ParticleCloud& cloud, const SceneSetup& se
     beta_visc = static_cast<float>(setup.beta_visc);
     softening_scale = static_cast<float>(setup.softening_scale);
     history_.clear();
+    latest_stats_ = {};
+
+    if (count_ == 0) {
+        num_groups_ = 0;
+        last_scene_relaxed_ = false;
+        return;
+    }
+
+    num_groups_ = (count_ + kWorkgroupSize - 1u) / kWorkgroupSize;
 
     // Estimate sensible h_min / h_max from initial particle smoothing lengths
     float min_h = 1e9f, max_h = 0.0f;
