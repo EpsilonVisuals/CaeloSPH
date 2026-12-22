@@ -17,9 +17,28 @@ enum class ActiveDrawer : int {
     Optics    = 4, // Floating Optics, Surface, Camera & Display popover
 };
 
+enum class CatalogVelMode : int {
+    Manual = 0,
+    Zero   = 1,
+    Orbit  = 2,
+};
+
 struct UiState {
     ActiveDrawer drawer{ActiveDrawer::None};
     bool hide_hud{false}; // H key toggles clean full-viewport cinematic mode
+
+    // Interactive +Catalog placement state
+    int catalog_selected_idx{1}; // default Mercury for quick placement
+    bool catalog_viewport_place{true};
+    bool catalog_snap_grid{false};
+    CatalogVelMode catalog_vel_mode{CatalogVelMode::Orbit};
+    Vec3 catalog_pos_re{2.5, 0.0, 0.0};
+    Vec3 catalog_vel_kms{-3.0, 0.0, 0.0};
+    bool catalog_dragging_vel{false};
+    Vec3 catalog_drag_anchor_sim{};
+    float catalog_drag_start_px[2]{0.0f, 0.0f};
+    bool catalog_hover_valid{false};
+    Vec3 catalog_hover_sim{};
 
     DemoPreset active_preset{DemoPreset::EarthMercuryImpact};
     SceneSetup setup{};

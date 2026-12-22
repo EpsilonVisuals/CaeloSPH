@@ -39,6 +39,104 @@ void draw_shadow_text(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU3
     dl->AddText(font, size, pos, col, text);
 }
 
+bool project_world_to_screen(const Camera& cam, Vec3 world_p, float W, float H, ImVec2& out_px, double* out_vz = nullptr) {
+    const Vec3 rel = world_p - cam.world_position();
+    const double vz = cam.forward.dot(rel);
+    if (vz <= cam.near_plane) return false;
+    const double vx = cam.right.dot(rel);
+    const double vy = cam.up.dot(rel);
+    const double aspect = std::max(0.05, static_cast<double>(W) / std::max(1.0, static_cast<double>(H)));
+    const double f = 1.0 / std::tan(0.5 * cam.vertical_fov_deg * (kPi / 180.0));
+    const double ndc_x = (f / aspect) * (vx / vz);
+    const double ndc_y = -f * (vy / vz);
+    out_px = ImVec2(static_cast<float>((ndc_x * 0.5 + 0.5) * W),
+                    static_cast<float>((ndc_y * 0.5 + 0.5) * H));
+    if (out_vz) *out_vz = vz;
+    return true;
+}
+
+bool raycast_placement_plane(const Camera& cam, ImVec2 mouse_px, float W, float H, double z_plane_sim, Vec3& out_sim) {
+    if (W < 4.0f || H < 4.0f) return false;
+    const double aspect = std::max(0.05, static_cast<double>(W) / static_cast<double>(H));
+    const double tan_half_y = std::tan(0.5 * cam.vertical_fov_deg * (kPi / 180.0));
+    const double ndc_x = (static_cast<double>(mouse_px.x) / static_cast<double>(W)) * 2.0 - 1.0;
+    const double ndc_y = (static_cast<double>(mouse_px.y) / static_cast<double>(H)) * 2.0 - 1.0;
+    const double rx = ndc_x * aspect * tan_half_y;
+    const double ry = -ndc_y * tan_half_y;
+    const Vec3 origin = cam.world_position();
+    const Vec3 dir = (cam.forward + cam.right * rx + cam.up * ry).normalized();
+
+    const double max_t = std::max(50.0, cam.distance_to_anchor() * 8.0);
+    if (std::abs(dir.z) > 1e-3) {
+        const double t = (z_plane_sim - origin.z) / dir.z;
+        if (t > cam.near_plane && t < max_t) {
+            out_sim = origin + dir * t;
+            out_sim.z = z_plane_sim;
+            return true;
+        }
+    }
+    // Side-on / horizon fallback: intersect view-perpendicular plane through camera anchor
+    const Vec3 plane_pt{cam.anchor.x, cam.anchor.y, z_plane_sim};
+    const double denom = dir.dot(cam.forward);
+    if (std::abs(denom) > 1e-4) {
+        const double t = (plane_pt - origin).dot(cam.forward) / denom;
+        if (t > cam.near_plane && t < max_t) {
+            out_sim = origin + dir * t;
+            return true;
+        }
+    }
+    return false;
+}
+
+void draw_projected_circle_3d(ImDrawList* dl, const Camera& cam, float W, float H,
+                              Vec3 center, Vec3 axis_u, Vec3 axis_v, double radius,
+                              ImU32 col, float thickness, int segs = 48, bool dashed = false) {
+    if (radius <= 1e-6) return;
+    ImVec2 prev{};
+    bool has_prev = false;
+    for (int i = 0; i <= segs; ++i) {
+        const double ang = (2.0 * kPi * static_cast<double>(i)) / static_cast<double>(segs);
+        const Vec3 p = center + axis_u * (std::cos(ang) * radius) + axis_v * (std::sin(ang) * radius);
+        ImVec2 scr{};
+        const bool ok = project_world_to_screen(cam, p, W, H, scr);
+        if (ok && has_prev && (!dashed || (i % 2 == 1))) {
+            dl->AddLine(prev, scr, col, thickness);
+        }
+        prev = scr;
+        has_prev = ok;
+    }
+}
+
+Vec3 compute_circular_orbit_velocity_m_s(const SceneSetup& setup, Vec3 pos_m, double new_mass_kg,
+                                         Vec3& out_ref_pos_m, bool& out_has_ref) {
+    out_has_ref = false;
+    if (setup.bodies.empty()) return {};
+    int best = -1;
+    double best_score = -1.0;
+    for (int i = 0; i < static_cast<int>(setup.bodies.size()); ++i) {
+        const auto& b = setup.bodies[i];
+        if (b.mass_kg <= 0.0) continue;
+        const double d2 = (pos_m - b.position_m).length_sq() + 1.0e10;
+        const double score = b.mass_kg / d2;
+        if (score > best_score) {
+            best_score = score;
+            best = i;
+        }
+    }
+    if (best < 0) return {};
+    const auto& ref = setup.bodies[best];
+    out_ref_pos_m = ref.position_m;
+    out_has_ref = true;
+    const Vec3 r = pos_m - ref.position_m;
+    const double d = r.length();
+    if (d < 1.0e5) return ref.velocity_m_s;
+    Vec3 tangent = Vec3{0.0, 0.0, 1.0}.cross(r);
+    if (tangent.length_sq() < 1e-6) tangent = Vec3{1.0, 0.0, 0.0};
+    else tangent = tangent.normalized();
+    const double v_orb = std::sqrt(kG_SI * (ref.mass_kg + new_mass_kg) / d);
+    return ref.velocity_m_s + tangent * v_orb;
+}
+
 void draw_spark_card(const char* title, const char* unit, const std::vector<SimStatsSample>& hist,
                      double (*getter)(const SimStatsSample&), ImU32 accent,
                      ImFont* mono, float w, float h) {
@@ -358,40 +456,315 @@ void build_interface(VulkanContext& ctx, GpuSphSolver& solver,
         ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
 
+    if (ui.drawer != ActiveDrawer::Catalog) {
+        ui.catalog_dragging_vel = false;
+    }
+
     if (ui.drawer == ActiveDrawer::Catalog) {
-        const float tray_w = std::min(790.0f, W - 32.0f);
+        struct CardDef { Key title; Key sub; const char* id; ImVec4 accent; };
+        const CardDef cards[] = {
+            {Key::BodyEarth,   Key::BodyEarthSub,   "Earth",    {0.22f, 0.56f, 0.88f, 0.95f}},
+            {Key::BodyMercury, Key::BodyMercurySub, "Mercury",  {0.62f, 0.60f, 0.58f, 0.95f}},
+            {Key::BodyMars,    Key::BodyMarsSub,    "Mars",     {0.82f, 0.42f, 0.25f, 0.95f}},
+            {Key::BodyMoon,    Key::BodyMoonSub,    "Moon",     {0.72f, 0.74f, 0.78f, 0.95f}},
+            {Key::BodyJovian,  Key::BodyJovianSub,  "GasGiant", {0.85f, 0.66f, 0.46f, 0.95f}},
+        };
+        ui.catalog_selected_idx = std::clamp(ui.catalog_selected_idx, 0, 4);
+        const auto& sel_card = cards[ui.catalog_selected_idx];
+        const BodySpec sel_template = make_catalog_body(sel_card.id);
+        const double len_unit = std::max(1.0, solver.units().length_m);
+        const double re_to_sim = kEarthRadius_m / len_unit;
+        const double sim_to_re = len_unit / kEarthRadius_m;
+
+        auto compute_spawn_vel_m_s = [&](Vec3 pos_m, Vec3& ref_pos_m, bool& has_ref) -> Vec3 {
+            ref_pos_m = {};
+            has_ref = false;
+            if (ui.catalog_vel_mode == CatalogVelMode::Zero) return {};
+            if (ui.catalog_vel_mode == CatalogVelMode::Orbit) {
+                return compute_circular_orbit_velocity_m_s(ui.setup, pos_m, sel_template.mass_kg, ref_pos_m, has_ref);
+            }
+            return ui.catalog_vel_kms * 1e3;
+        };
+
+        auto spawn_body_at = [&](Vec3 pos_m, Vec3 vel_m_s) {
+            auto b = make_catalog_body(sel_card.id, pos_m, vel_m_s);
+            ui.setup.bodies.push_back(b);
+            ui.setup.impact_target.active = false;
+            ui.selected_body = static_cast<int>(ui.setup.bodies.size()) - 1;
+            ui.catalog_pos_re = pos_m / kEarthRadius_m;
+            ui.catalog_vel_kms = vel_m_s * 1e-3;
+            ui.rebuild_cloud_requested = true;
+        };
+
+        // 1) Interactive 3D Viewport Raycast + Left-Click Place / Left-Drag Slingshot Aim
+        const ImGuiIO& io = ImGui::GetIO();
+        const double z_plane_sim = ui.catalog_pos_re.z * re_to_sim;
+        const bool mouse_in_viewport = !io.WantCaptureMouse &&
+            io.MousePos.x >= 0.0f && io.MousePos.y >= 0.0f && io.MousePos.x <= W && io.MousePos.y <= H;
+        ui.catalog_hover_valid = false;
+        if (ui.catalog_viewport_place && (mouse_in_viewport || ui.catalog_dragging_vel)) {
+            Vec3 hit_sim{};
+            if (raycast_placement_plane(camera, io.MousePos, W, H, z_plane_sim, hit_sim)) {
+                if (ui.catalog_snap_grid && !ui.catalog_dragging_vel) {
+                    const double gx = std::round((hit_sim.x * sim_to_re) * 4.0) * 0.25;
+                    const double gy = std::round((hit_sim.y * sim_to_re) * 4.0) * 0.25;
+                    hit_sim.x = gx * re_to_sim;
+                    hit_sim.y = gy * re_to_sim;
+                }
+                ui.catalog_hover_sim = hit_sim;
+                ui.catalog_hover_valid = true;
+            }
+        }
+
+        if (ui.catalog_viewport_place) {
+            if (!ui.catalog_dragging_vel && mouse_in_viewport && ui.catalog_hover_valid &&
+                ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                ui.catalog_dragging_vel = true;
+                ui.catalog_drag_anchor_sim = ui.catalog_hover_sim;
+                ui.catalog_drag_start_px[0] = io.MousePos.x;
+                ui.catalog_drag_start_px[1] = io.MousePos.y;
+                ui.catalog_pos_re = ui.catalog_hover_sim * sim_to_re;
+            }
+            if (ui.catalog_dragging_vel) {
+                const float dpx = io.MousePos.x - ui.catalog_drag_start_px[0];
+                const float dpy = io.MousePos.y - ui.catalog_drag_start_px[1];
+                const float drag_px = std::sqrt(dpx * dpx + dpy * dpy);
+                if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+                    const Vec3 pos_m = ui.catalog_drag_anchor_sim * len_unit;
+                    Vec3 ref_m{}; bool has_ref = false;
+                    Vec3 vel_m_s{};
+                    if (drag_px >= 10.0f && ui.catalog_hover_valid) {
+                        // Aimed slingshot velocity: 2.5 km/s per R_e dragged from anchor
+                        const Vec3 delta_re = (ui.catalog_hover_sim - ui.catalog_drag_anchor_sim) * sim_to_re;
+                        vel_m_s = delta_re * 2500.0;
+                        ui.catalog_vel_mode = CatalogVelMode::Manual;
+                    } else {
+                        vel_m_s = compute_spawn_vel_m_s(pos_m, ref_m, has_ref);
+                    }
+                    ui.catalog_dragging_vel = false;
+                    spawn_body_at(pos_m, vel_m_s);
+                } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                    ui.catalog_dragging_vel = false;
+                }
+            }
+        } else {
+            ui.catalog_dragging_vel = false;
+        }
+
+        // 2) Live 3D Ghost Preview Overlay (works for BOTH viewport hover/drag AND numeric coordinate editing!)
+        {
+            const Vec3 preview_sim = ui.catalog_dragging_vel
+                ? ui.catalog_drag_anchor_sim
+                : ((ui.catalog_viewport_place && ui.catalog_hover_valid)
+                    ? ui.catalog_hover_sim
+                    : (ui.catalog_pos_re * re_to_sim));
+            const Vec3 preview_pos_m = preview_sim * len_unit;
+            Vec3 ref_pos_m{}; bool has_ref = false;
+            Vec3 preview_vel_m_s{};
+            bool aiming_drag = false;
+            if (ui.catalog_dragging_vel && ui.catalog_hover_valid) {
+                const float dpx = io.MousePos.x - ui.catalog_drag_start_px[0];
+                const float dpy = io.MousePos.y - ui.catalog_drag_start_px[1];
+                if (dpx * dpx + dpy * dpy >= 100.0f) {
+                    aiming_drag = true;
+                    preview_vel_m_s = ((ui.catalog_hover_sim - ui.catalog_drag_anchor_sim) * sim_to_re) * 2500.0;
+                }
+            }
+            if (!aiming_drag) {
+                preview_vel_m_s = compute_spawn_vel_m_s(preview_pos_m, ref_pos_m, has_ref);
+            }
+
+            ImVec2 center_px{};
+            double vz = 1.0;
+            if (project_world_to_screen(camera, preview_sim, W, H, center_px, &vz)) {
+                const double body_r_sim = sel_template.radius_m / len_unit;
+                const double f = 1.0 / std::tan(0.5 * camera.vertical_fov_deg * (kPi / 180.0));
+                const float r_px = std::clamp(static_cast<float>((body_r_sim / vz) * (H * 0.5) * f), 7.0f, 260.0f);
+                const ImU32 accent_col = ImGui::ColorConvertFloat4ToU32(sel_card.accent);
+                const ImU32 fill_col = (accent_col & 0x00FFFFFFu) | (54u << 24);
+                const ImU32 wire_col = (accent_col & 0x00FFFFFFu) | (215u << 24);
+                const ImU32 ring_col = IM_COL32(115, 224, 245, 165);
+
+                // Predicted circular orbit ring around primary body when in Orbit mode
+                if (!aiming_drag && ui.catalog_vel_mode == CatalogVelMode::Orbit && has_ref) {
+                    const Vec3 ref_sim = ref_pos_m / len_unit;
+                    const Vec3 r_vec = preview_sim - ref_sim;
+                    const double r_xy = std::sqrt(r_vec.x * r_vec.x + r_vec.y * r_vec.y);
+                    if (r_xy > 0.05) {
+                        const Vec3 orb_center{ref_sim.x, ref_sim.y, preview_sim.z};
+                        draw_projected_circle_3d(fg, camera, W, H, orb_center, {1, 0, 0}, {0, 1, 0},
+                            r_xy, IM_COL32(95, 215, 240, 130), 1.4f, 64, true);
+                    }
+                }
+
+                // Orbital plane ground projection + vertical drop line if z != 0
+                if (std::abs(preview_sim.z) > 1e-3) {
+                    const Vec3 ground_sim{preview_sim.x, preview_sim.y, 0.0};
+                    ImVec2 ground_px{};
+                    if (project_world_to_screen(camera, ground_sim, W, H, ground_px)) {
+                        fg->AddLine(center_px, ground_px, IM_COL32(140, 210, 235, 150), 1.3f);
+                        fg->AddCircle(ground_px, 5.0f, ring_col, 16, 1.4f);
+                    }
+                }
+                // Placement crosshair ring on the body's XY plane
+                draw_projected_circle_3d(fg, camera, W, H, preview_sim, {1, 0, 0}, {0, 1, 0},
+                    body_r_sim * 1.25, ring_col, 1.3f, 36, false);
+
+                // 3D Ghost Sphere (filled silhouette + 2 orthogonal great circles)
+                fg->AddCircleFilled(center_px, r_px, fill_col, 40);
+                fg->AddCircle(center_px, r_px, wire_col, 40, 2.0f);
+                draw_projected_circle_3d(fg, camera, W, H, preview_sim, {1, 0, 0}, {0, 1, 0}, body_r_sim, wire_col, 1.2f, 32, false);
+                draw_projected_circle_3d(fg, camera, W, H, preview_sim, {1, 0, 0}, {0, 0, 1}, body_r_sim, (accent_col & 0x00FFFFFFu) | (130u << 24), 1.1f, 32, false);
+
+                // Velocity arrow preview
+                const double speed_kms = preview_vel_m_s.length() * 1e-3;
+                if (speed_kms > 0.05) {
+                    const Vec3 tip_sim = aiming_drag
+                        ? ui.catalog_hover_sim
+                        : (preview_sim + (preview_vel_m_s * 1e-3) * (0.35 * re_to_sim));
+                    ImVec2 tip_px{};
+                    if (project_world_to_screen(camera, tip_sim, W, H, tip_px)) {
+                        const ImU32 arrow_col = aiming_drag ? IM_COL32(255, 198, 92, 245) : IM_COL32(118, 238, 190, 225);
+                        fg->AddLine(center_px, tip_px, arrow_col, 2.4f);
+                        const float dx = tip_px.x - center_px.x, dy = tip_px.y - center_px.y;
+                        const float plen = std::sqrt(dx * dx + dy * dy);
+                        if (plen > 8.0f) {
+                            const float ux = dx / plen, uy = dy / plen;
+                            const float ah = 9.0f, aw = 5.0f;
+                            const ImVec2 a1(tip_px.x - ux * ah - uy * aw, tip_px.y - uy * ah + ux * aw);
+                            const ImVec2 a2(tip_px.x - ux * ah + uy * aw, tip_px.y - uy * ah - ux * aw);
+                            fg->AddTriangleFilled(tip_px, a1, a2, arrow_col);
+                        }
+                    }
+                }
+
+                // Floating coordinate + speed badge
+                const Vec3 pos_re_disp = preview_pos_m / kEarthRadius_m;
+                char badge[160]{};
+                std::snprintf(badge, sizeof(badge), "%s | X %+.2f | Y %+.2f | Z %+.2f R_e | v %.2f km/s",
+                    tr(sel_card.title), pos_re_disp.x, pos_re_disp.y, pos_re_disp.z, speed_kms);
+                const ImVec2 bpos(std::clamp(center_px.x + r_px + 10.0f, 16.0f, W - 340.0f),
+                                  std::clamp(center_px.y - 12.0f, 58.0f, dock_top_y - 160.0f));
+                ImGui::PushFont(mono_f);
+                const ImVec2 tsz = ImGui::CalcTextSize(badge);
+                ImGui::PopFont();
+                fg->AddRectFilled(ImVec2(bpos.x - 7.0f, bpos.y - 4.0f),
+                                  ImVec2(bpos.x + tsz.x + 7.0f, bpos.y + tsz.y + 4.0f),
+                                  IM_COL32(7, 11, 24, 215), 6.0f);
+                fg->AddRect(ImVec2(bpos.x - 7.0f, bpos.y - 4.0f),
+                            ImVec2(bpos.x + tsz.x + 7.0f, bpos.y + tsz.y + 4.0f),
+                            IM_COL32(110, 208, 232, 110), 6.0f);
+                draw_shadow_text(fg, mono_f, mono_sz, bpos, IM_COL32(232, 246, 255, 245), badge);
+                if (aiming_drag) {
+                    draw_shadow_text(fg, ui_f, ui_sz * 0.92f, ImVec2(bpos.x, bpos.y + tsz.y + 8.0f),
+                        IM_COL32(255, 210, 115, 240), tr(Key::CatalogDragVelHint));
+                }
+            }
+        }
+
+        // 3) Bottom Catalog Tray UI (Select Template + Placement Coordinates + Velocity Mode + Spawn Button)
+        const float tray_w = std::min(830.0f, W - 32.0f);
         ImGui::SetNextWindowPos(ImVec2(W * 0.5f, dock_top_y - 10.0f), ImGuiCond_Always, ImVec2(0.5f, 1.0f));
         ImGui::SetNextWindowSize(ImVec2(tray_w, 0.0f), ImGuiCond_Always);
-        ImGui::SetNextWindowBgAlpha(0.90f);
+        ImGui::SetNextWindowBgAlpha(0.91f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14.0f);
         if (ImGui::Begin(tr(Key::CatalogTitle), nullptr, card_flags | ImGuiWindowFlags_AlwaysAutoResize)) {
-            struct CardDef { Key title; Key sub; const char* id; Vec3 pos_re; Vec3 vel_kms; ImVec4 accent; };
-            const double off = static_cast<double>(ui.setup.bodies.size()) * 1.1;
-            const CardDef cards[] = {
-                {Key::BodyEarth,   Key::BodyEarthSub,   "Earth",    {off, 0.0, 0.0},           {-2.0, 0.0, 0.0},  {0.22f, 0.56f, 0.88f, 0.9f}},
-                {Key::BodyMercury, Key::BodyMercurySub, "Mercury",  {2.2 + off * 0.3, 0.4, 0}, {-4.8, -0.8, 0.0}, {0.62f, 0.60f, 0.58f, 0.9f}},
-                {Key::BodyMars,    Key::BodyMarsSub,    "Mars",     {-2.3 - off * 0.3, 0.6, 0},{4.5, -0.7, 0.0},  {0.82f, 0.42f, 0.25f, 0.9f}},
-                {Key::BodyMoon,    Key::BodyMoonSub,    "Moon",     {1.8, 1.5, 0.0},           {-3.2, -2.0, 0.0}, {0.72f, 0.74f, 0.78f, 0.9f}},
-                {Key::BodyJovian,  Key::BodyJovianSub,  "GasGiant", {4.4, -1.4, 0.0},          {-3.0, 1.0, 0.0},  {0.85f, 0.66f, 0.46f, 0.9f}},
-            };
-
             const float card_w = (tray_w - 24.0f - 4.0f * 8.0f) / 5.0f;
             for (int i = 0; i < 5; ++i) {
                 if (i > 0) ImGui::SameLine(0.0f, 8.0f);
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(cards[i].accent.x * 0.28f, cards[i].accent.y * 0.28f, cards[i].accent.z * 0.28f, 0.86f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(cards[i].accent.x * 0.48f, cards[i].accent.y * 0.48f, cards[i].accent.z * 0.48f, 0.96f));
+                const bool selected = (ui.catalog_selected_idx == i);
+                const float mul = selected ? 0.52f : 0.24f;
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(cards[i].accent.x * mul, cards[i].accent.y * mul, cards[i].accent.z * mul, selected ? 0.96f : 0.84f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(cards[i].accent.x * 0.62f, cards[i].accent.y * 0.62f, cards[i].accent.z * 0.62f, 0.98f));
+                ImGui::PushStyleColor(ImGuiCol_Border, selected ? cards[i].accent : ImVec4(0.45f, 0.72f, 0.85f, 0.22f));
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, selected ? 2.0f : 1.0f);
                 char btn[128]{};
                 std::snprintf(btn, sizeof(btn), "%s\n%s##cat%d", tr(cards[i].title), tr(cards[i].sub), i);
-                if (ImGui::Button(btn, ImVec2(card_w, 58.0f))) {
-                    auto b = make_catalog_body(cards[i].id, cards[i].pos_re * kEarthRadius_m, cards[i].vel_kms * 1e3);
-                    ui.setup.bodies.push_back(b);
-                    ui.selected_body = static_cast<int>(ui.setup.bodies.size()) - 1;
-                    ui.rebuild_cloud_requested = true;
-                    ui.drawer = ActiveDrawer::Bodies;
+                if (ImGui::Button(btn, ImVec2(card_w, 54.0f))) {
+                    ui.catalog_selected_idx = i;
                 }
-                ImGui::PopStyleVar();
-                ImGui::PopStyleColor(2);
+                ImGui::PopStyleVar(2);
+                ImGui::PopStyleColor(3);
+            }
+
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+
+            // Row 2: Placement toggles & Velocity mode pills
+            ImGui::Checkbox(tr(Key::CatalogPlaceInView), &ui.catalog_viewport_place);
+            ImGui::SameLine(0.0f, 12.0f);
+            ImGui::Checkbox(tr(Key::CatalogSnapGrid), &ui.catalog_snap_grid);
+            ImGui::SameLine(0.0f, 16.0f);
+            ImGui::TextDisabled("|");
+            ImGui::SameLine(0.0f, 12.0f);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(tr(Key::CatalogVelMode));
+            ImGui::SameLine(0.0f, 6.0f);
+            if (pill_toggle(tr(Key::CatalogVelOrbit), ui.catalog_vel_mode == CatalogVelMode::Orbit)) {
+                ui.catalog_vel_mode = CatalogVelMode::Orbit;
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (pill_toggle(tr(Key::CatalogVelZero), ui.catalog_vel_mode == CatalogVelMode::Zero)) {
+                ui.catalog_vel_mode = CatalogVelMode::Zero;
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (pill_toggle(tr(Key::CatalogVelManual), ui.catalog_vel_mode == CatalogVelMode::Manual)) {
+                ui.catalog_vel_mode = CatalogVelMode::Manual;
+            }
+
+            // Row 3: Exact Position (R_e) + Velocity (km/s) + Spawn Here button
+            ImGui::Spacing();
+            ImGui::PushFont(mono_f);
+            float pos_f[3] = {
+                static_cast<float>(ui.catalog_pos_re.x),
+                static_cast<float>(ui.catalog_pos_re.y),
+                static_cast<float>(ui.catalog_pos_re.z)
+            };
+            ImGui::SetNextItemWidth(240.0f);
+            if (ImGui::DragFloat3("##cat_pos", pos_f, 0.05f, -30.0f, 30.0f, "%.2f")) {
+                ui.catalog_pos_re = {pos_f[0], pos_f[1], pos_f[2]};
+            }
+            ImGui::PopFont();
+            ImGui::SameLine(0.0f, 6.0f);
+            ImGui::TextDisabled("%s", tr(Key::PositionRe));
+
+            ImGui::SameLine(0.0f, 14.0f);
+            Vec3 dummy_ref{}; bool dummy_has_ref = false;
+            const Vec3 eff_vel_kms = compute_spawn_vel_m_s(ui.catalog_pos_re * kEarthRadius_m, dummy_ref, dummy_has_ref) * 1e-3;
+            float vel_f[3] = {
+                static_cast<float>(eff_vel_kms.x),
+                static_cast<float>(eff_vel_kms.y),
+                static_cast<float>(eff_vel_kms.z)
+            };
+            ImGui::BeginDisabled(ui.catalog_vel_mode != CatalogVelMode::Manual);
+            ImGui::PushFont(mono_f);
+            ImGui::SetNextItemWidth(210.0f);
+            if (ImGui::DragFloat3("##cat_vel", vel_f, 0.05f, -40.0f, 40.0f, "%.2f")) {
+                ui.catalog_vel_kms = {vel_f[0], vel_f[1], vel_f[2]};
+            }
+            ImGui::PopFont();
+            ImGui::EndDisabled();
+            ImGui::SameLine(0.0f, 6.0f);
+            ImGui::TextDisabled("%s", tr(Key::VelocityKms));
+
+            ImGui::SameLine(0.0f, 14.0f);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.58f, 0.70f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.26f, 0.70f, 0.84f, 1.00f));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
+            if (ImGui::Button(tr(Key::CatalogSpawnBtn), ImVec2(-1.0f, 0.0f))) {
+                const Vec3 pos_m = ui.catalog_pos_re * kEarthRadius_m;
+                Vec3 r_m{}; bool has_r = false;
+                const Vec3 vel_m_s = compute_spawn_vel_m_s(pos_m, r_m, has_r);
+                spawn_body_at(pos_m, vel_m_s);
+            }
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor(2);
+
+            if (ui.catalog_viewport_place) {
+                ImGui::Spacing();
+                ImGui::TextDisabled("%s", tr(Key::CatalogHintPlace));
             }
         }
         ImGui::End();

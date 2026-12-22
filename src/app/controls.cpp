@@ -9,7 +9,9 @@ void Controls::clear_state() {
     key_ctrl_ = key_shift_ = false;
 }
 
-void Controls::handle_event(const SDL_Event& ev, Camera& camera, bool ui_wants_mouse, bool ui_wants_keyboard) {
+void Controls::handle_event(const SDL_Event& ev, Camera& camera, bool ui_wants_mouse, bool ui_wants_keyboard,
+                            bool allow_left_look) {
+    if (!allow_left_look) left_drag_ = false;
     switch (ev.type) {
     case SDL_EVENT_QUIT:
         quit_requested = true;
@@ -19,7 +21,7 @@ void Controls::handle_event(const SDL_Event& ev, Camera& camera, bool ui_wants_m
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
         if (!ui_wants_mouse) {
-            if (ev.button.button == SDL_BUTTON_LEFT) left_drag_ = true;
+            if (ev.button.button == SDL_BUTTON_LEFT && allow_left_look) left_drag_ = true;
             if (ev.button.button == SDL_BUTTON_RIGHT) {
                 right_drag_ = true;
                 auto_orbit = false;

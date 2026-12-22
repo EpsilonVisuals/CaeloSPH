@@ -64,7 +64,16 @@ const char* tr(Key key) {
     case Key::SolverSph:           return zh ? "GPU LBVH + Tillotson SPH" : "GPU LBVH + Tillotson SPH";
     case Key::SolverNBody:         return zh ? "GPU LBVH 纯引力 N-Body" : "GPU LBVH N-Body";
 
-    case Key::CatalogTitle:        return zh ? "天体模板库 (点击直接加入场景)" : "Celestial Catalog (click to spawn into scene)";
+    case Key::CatalogTitle:        return zh ? "天体模板库 (点击 3D 视口放置或指定坐标)" : "Celestial Catalog (click 3D viewport or set coordinates)";
+    case Key::CatalogPlaceInView:  return zh ? "3D 视口放置" : "3D Click Place";
+    case Key::CatalogSnapGrid:     return zh ? "网格吸附" : "Snap Grid";
+    case Key::CatalogSpawnBtn:     return zh ? "在此坐标放置" : "Spawn Here";
+    case Key::CatalogVelMode:      return zh ? "初速度" : "Velocity";
+    case Key::CatalogVelManual:    return zh ? "手动" : "Manual";
+    case Key::CatalogVelZero:      return zh ? "静止" : "Rest";
+    case Key::CatalogVelOrbit:     return zh ? "圆轨道" : "Orbit";
+    case Key::CatalogHintPlace:    return zh ? "左键点击: 放置 | 左键拖动: 拉出初速度矢量 | 右键拖动: 旋转镜头 | Esc: 退出" : "LMB Click: Place | LMB Drag: Aim Velocity | RMB Drag: Orbit | Esc: Exit";
+    case Key::CatalogDragVelHint:  return zh ? "松开左键以当前速度矢量发射" : "Release LMB to launch with aimed velocity";
     case Key::BodyEarth:           return zh ? "地球" : "Earth";
     case Key::BodyEarthSub:        return zh ? "1.0 R_e | 铁核硅酸盐幔" : "1.0 R_e | Iron/Silicate";
     case Key::BodyMercury:         return zh ? "水星" : "Mercury";

@@ -356,12 +356,20 @@ int main(int argc, char** argv) {
                         ui.hide_hud = !ui.hide_hud;
                         continue;
                     }
-                    if (ev.key.scancode == SDL_SCANCODE_ESCAPE && ui.drawer != ActiveDrawer::None) {
-                        ui.drawer = ActiveDrawer::None;
-                        continue;
+                    if (ev.key.scancode == SDL_SCANCODE_ESCAPE) {
+                        if (ui.catalog_dragging_vel) {
+                            ui.catalog_dragging_vel = false;
+                            continue;
+                        }
+                        if (ui.drawer != ActiveDrawer::None) {
+                            ui.drawer = ActiveDrawer::None;
+                            continue;
+                        }
                     }
                 }
-                controls.handle_event(ev, camera, io.WantCaptureMouse, io.WantCaptureKeyboard);
+                const bool catalog_place_active =
+                    (ui.drawer == ActiveDrawer::Catalog && ui.catalog_viewport_place);
+                controls.handle_event(ev, camera, io.WantCaptureMouse, io.WantCaptureKeyboard, !catalog_place_active);
             }
 
             if (controls.toggle_fullscreen) {

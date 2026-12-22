@@ -57,6 +57,15 @@ enum class Key {
 
     // Catalog Drawer
     CatalogTitle,
+    CatalogPlaceInView,
+    CatalogSnapGrid,
+    CatalogSpawnBtn,
+    CatalogVelMode,
+    CatalogVelManual,
+    CatalogVelZero,
+    CatalogVelOrbit,
+    CatalogHintPlace,
+    CatalogDragVelHint,
     BodyEarth,
     BodyEarthSub,
     BodyMercury,

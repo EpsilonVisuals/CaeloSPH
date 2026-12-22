@@ -6,7 +6,8 @@ namespace caelosph {
 
 class Controls {
 public:
-    void handle_event(const SDL_Event& ev, Camera& camera, bool ui_wants_mouse, bool ui_wants_keyboard);
+    void handle_event(const SDL_Event& ev, Camera& camera, bool ui_wants_mouse, bool ui_wants_keyboard,
+                      bool allow_left_look = true);
     void update(double dt_s, Camera& camera, bool ui_wants_keyboard);
     void clear_state();
 
