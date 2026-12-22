@@ -2,6 +2,7 @@
 #include "caelosph/body_setup.hpp"
 #include "caelosph/particle_state.hpp"
 #include <cstddef>
+#include <memory>
 #include <vector>
 
 namespace caelosph {
@@ -47,6 +48,12 @@ struct CpuSphStats {
 class CpuSphSolver {
 public:
     explicit CpuSphSolver(const ParticleCloud& initial, CpuSphOptions options = {});
+    ~CpuSphSolver();
+    CpuSphSolver(CpuSphSolver&&) noexcept;
+    CpuSphSolver& operator=(CpuSphSolver&&) noexcept;
+    CpuSphSolver(const CpuSphSolver&) = delete;
+    CpuSphSolver& operator=(const CpuSphSolver&) = delete;
+
     void set_options(CpuSphOptions options); // apply live controls before stepping
     void step(double dt_sim = 0.0, double damping = 1.0); // dt=0 uses adaptive step
     const std::vector<CpuSphParticle>& particles() const { return particles_; }
@@ -55,6 +62,7 @@ public:
     double suggested_dt() const { return next_dt_; }
     ParticleCloud snapshot() const; // rendering/interop only, conversion to FP32
 private:
+    struct Impl;
     void forces(bool adjust_h);
     void update_eos(CpuSphParticle& p);
     void update_dt();
@@ -64,6 +72,7 @@ private:
     CpuSphOptions opts_;
     double h_min_{}, h_max_{}, time_{}, next_dt_{};
     double suggested_camera_distance_{};
+    std::unique_ptr<Impl> impl_;
 };
 
 } // namespace caelosph
