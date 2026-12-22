@@ -88,7 +88,7 @@ void GpuSphSolver::initialize(VulkanContext& ctx) {
     ctx_ = &ctx;
     ubo_params_ = ctx_->create_buffer(sizeof(GpuSimParams), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
-    create_pipelines();
+    // CPU physics can start without creating the GPU simulation pipelines.
 }
 
 void GpuSphSolver::create_pipelines() {
@@ -223,10 +223,13 @@ void GpuSphSolver::shutdown() {
     ctx_ = nullptr;
 }
 
-void GpuSphSolver::upload_cloud(const ParticleCloud& cloud, const SceneSetup& setup) {
+void GpuSphSolver::upload_cloud(const ParticleCloud& cloud, const SceneSetup& setup, bool render_only) {
     if (!ctx_) return;
     ctx_->wait_idle();
     destroy_sim_buffers();
+    render_only_ = render_only;
+    stats_dirty_ = false;
+    if (render_only_) last_scene_relaxed_ = false;
 
     count_ = static_cast<std::uint32_t>(cloud.count());
     if (count_ == 0) return;
@@ -257,6 +260,36 @@ void GpuSphSolver::upload_cloud(const ParticleCloud& cloud, const SceneSetup& se
     const VkBufferUsageFlags dev_ssbo =
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 
+    if (render_only_) {
+        // Host writes are completed before the next queue submission; wait for previous
+        // rendering before changing this stable bank. No tree or compute solver buffers needed.
+        const auto host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        auto make = [&](VkDeviceSize bytes) { return ctx_->create_buffer(bytes, dev_ssbo, host, true); };
+        for (auto& bank : banks_) {
+            bank.pos_mass = make(count_ * sizeof(GpuPosMass));
+            bank.vel_h = make(count_ * sizeof(GpuVelH));
+            bank.thermo = make(count_ * sizeof(GpuThermo));
+            bank.mat_flags = make(count_ * sizeof(GpuMatFlags));
+            bank.visual = make(count_ * sizeof(GpuVisual));
+        }
+        auto copy = [&](GpuBuffer& dst, const void* src) {
+            std::memcpy(dst.allocation.mapped, src, static_cast<std::size_t>(dst.size));
+            ctx_->allocator().flush(dst.allocation);
+        };
+        for (auto& bank : banks_) {
+            copy(bank.pos_mass, cloud.pos_mass.data()); copy(bank.vel_h, cloud.vel_h.data());
+            copy(bank.thermo, cloud.thermo.data()); copy(bank.mat_flags, cloud.mat_flags.data());
+            copy(bank.visual, cloud.visual.data());
+        }
+        // The surface resolve descriptor must be valid even when eclipse tracing is disabled.
+        buf_lbvh_nodes_ = make(64);
+        std::array<std::uint8_t,64> zero{};
+        copy(buf_lbvh_nodes_, zero.data());
+        ++generation_;
+        return;
+    }
+
+    if (!pipe_drift_) create_pipelines();
     for (auto& bank : banks_) {
         bank.pos_mass   = ctx_->create_buffer(count_ * sizeof(GpuPosMass),   dev_ssbo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         bank.vel_h      = ctx_->create_buffer(count_ * sizeof(GpuVelH),      dev_ssbo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -307,6 +340,53 @@ void GpuSphSolver::upload_cloud(const ParticleCloud& cloud, const SceneSetup& se
     stats_dirty_ = true;
     collect_stats();
     ++generation_;
+}
+
+void GpuSphSolver::update_cpu_snapshot(const CpuSphSolver& cpu, std::uint64_t step_count) {
+    if (!render_only_ || !ctx_ || cpu.particles().size() != count_)
+        throw std::logic_error("Invalid CPU render snapshot");
+    ctx_->wait_previous_frame();
+    // Convert only the three changing attributes; body IDs and visual coordinates stay fixed.
+    auto& bank = banks_[0];
+    auto* pos = static_cast<GpuPosMass*>(bank.pos_mass.allocation.mapped);
+    auto* vel = static_cast<GpuVelH*>(bank.vel_h.allocation.mapped);
+    auto* thermo = static_cast<GpuThermo*>(bank.thermo.allocation.mapped);
+    SimStatsSample sample{};
+    for (std::size_t i=0;i<cpu.particles().size();++i) {
+        const auto& p = cpu.particles()[i];
+        pos[i] = {float(p.position.x),float(p.position.y),float(p.position.z),float(p.mass)};
+        vel[i] = {float(p.velocity.x),float(p.velocity.y),float(p.velocity.z),float(p.h)};
+        thermo[i] = {float(p.density),float(p.internal_energy),float(p.temperature),float(p.pressure)};
+        const auto rb = static_cast<std::size_t>(std::clamp(p.position.length()*4.0,0.0,15.0));
+        const auto sb = static_cast<std::size_t>(std::clamp(p.velocity.length()*6.4,0.0,15.0));
+        ++sample.rad_hist[rb]; ++sample.spd_hist[sb];
+    }
+    ctx_->allocator().flush(bank.pos_mass.allocation);
+    ctx_->allocator().flush(bank.vel_h.allocation);
+    ctx_->allocator().flush(bank.thermo.allocation);
+    const auto st=cpu.stats();
+    step_counter_=step_count; sim_time_s_=st.time_s;
+    current_dt_sim_=static_cast<float>(cpu.suggested_dt());
+    const double mom_scale=units_.mass_kg*units_.velocity_m_s;
+    const double eng_scale=units_.mass_kg*units_.energy_j_kg;
+    sample.sim_time_s=st.time_s; sample.dt_s=st.next_dt_s;
+    sample.momentum_si=st.momentum.length()*mom_scale;
+    sample.angular_momentum_si=st.angular_momentum.length()*mom_scale*units_.length_m;
+    sample.kinetic_energy_j=st.kinetic*eng_scale;
+    sample.potential_energy_j=st.potential*eng_scale;
+    sample.thermal_energy_j=st.thermal*eng_scale;
+    sample.total_energy_j=st.total_energy()*eng_scale;
+    sample.max_speed_km_s=st.max_speed*units_.velocity_m_s*1e-3;
+    latest_stats_=sample;
+    if (history_.empty() || step_count%2==0) {
+        history_.push_back(sample);
+        if(history_.size()>600){
+            std::vector<SimStatsSample> compacted;
+            for(std::size_t i=0;i<history_.size();i+=2)compacted.push_back(history_[i]);
+            history_=std::move(compacted);
+        }
+    }
+    stats_dirty_=false;
 }
 
 void GpuSphSolver::update_descriptors() {
@@ -553,6 +633,7 @@ void GpuSphSolver::record_tree_and_forces(VkCommandBuffer cmd, bool do_kick, flo
 }
 
 void GpuSphSolver::record_step(VkCommandBuffer cmd, float relax_damping) {
+    if (render_only_) throw std::logic_error("GPU physics called in CPU mode");
     if (count_ == 0) return;
     update_params_ubo();
 
@@ -582,7 +663,7 @@ void GpuSphSolver::step_sync(float relax_damping) {
 }
 
 std::string GpuSphSolver::profile_step_gpu() {
-    if (!ctx_ || count_ == 0) return {};
+    if (!ctx_ || count_ == 0 || render_only_) return {};
     VkDevice dev = ctx_->device();
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(ctx_->physical_device(), &props);

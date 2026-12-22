@@ -91,6 +91,7 @@ private:
     VkDescriptorSetLayout resolve_set_layout_{};
     std::array<VkDescriptorSet, 2> resolve_sets_{};
     bool banks_bound_{false};
+    bool render_only_banks_{false};
 
     // Cached bank/LBVH buffer info so resize can re-write surface descriptors cleanly
     std::array<ActiveParticleBuffers, 2> cached_banks_{};
