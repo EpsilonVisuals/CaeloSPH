@@ -10,6 +10,30 @@
       "cacheVariables": {
         "BUILD_TESTING": "ON"
       }
+    },
+    {
+      "name": "linux-release",
+      "displayName": "Linux / Ninja Release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-release",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTING": "ON"
+      }
+    },
+    {
+      "name": "linux-core-tests",
+      "inherits": "linux-release",
+      "displayName": "Linux / CPU-only tests",
+      "binaryDir": "${sourceDir}/build/linux-core-tests",
+      "cacheVariables": {
+        "CAELOSPH_BUILD_APP": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -17,13 +41,25 @@
       "name": "release",
       "configurePreset": "windows-msvc",
       "configuration": "Release",
-      "nativeToolOptions": ["/m"]
+      "nativeToolOptions": [
+        "/m"
+      ]
     },
     {
       "name": "debug",
       "configurePreset": "windows-msvc",
       "configuration": "Debug",
-      "nativeToolOptions": ["/m"]
+      "nativeToolOptions": [
+        "/m"
+      ]
+    },
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release"
+    },
+    {
+      "name": "linux-core-tests",
+      "configurePreset": "linux-core-tests"
     }
   ],
   "testPresets": [
@@ -31,6 +67,20 @@
       "name": "release",
       "configurePreset": "windows-msvc",
       "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-core-tests",
+      "configurePreset": "linux-core-tests",
       "output": {
         "outputOnFailure": true
       }
